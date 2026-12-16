@@ -15,27 +15,56 @@ web, mobile and desktop applications.
 
 Early development — pre-alpha.
 
-The initial Python integration with a local Large Language Model
-(LLM) has been implemented and manually tested.
+Completed development phases:
+
+- Phase 1 — AI Foundation
+- Phase 2 — REST API Backend
+- Phase 3 — Document Processing
+
+Next development phase:
+
+- Phase 4 — RAG and Document Intelligence
 
 ## Current Features
+
+### Artificial Intelligence
 
 - Python integration with Ollama.
 - Local AI response generation.
 - Configurable AI model, server URL and timeout.
+- Italian and English generation requests.
 - HTTP, connection and timeout error handling.
-- JSON response validation.
-- Detection of invalid, empty and truncated responses.
+- AI response validation and truncation detection.
+
+### Backend API
+
 - REST API powered by FastAPI.
-- Interactive API documentation with Swagger UI.
+- Interactive documentation with Swagger UI.
+- Request and response validation with Pydantic.
 - Application health check endpoint.
 - AI generation endpoint.
-- Request and response validation with Pydantic.
-- Italian and English AI generation support.
-- Automated testing with 23 passing test cases.
+- PDF upload and processing endpoint.
+- Modular API routing.
+
+### Document Intelligence Foundation
+
+- PDF document upload.
+- PDF text and metadata extraction.
+- Original page reference preservation.
+- Configurable text chunking and overlap.
+- Character offset tracking.
+- Structured document processing responses.
+- Invalid, encrypted and empty PDF detection.
+- Document processing limits.
+- Synthetic business document generation.
+
+### Software Quality
+
+- 63 passing automated test cases.
 - Static code analysis with Ruff.
 - Consistent code formatting with Black.
 - Isolated Python development environment.
+- Dependency compatibility verification.
 
 ## Technology Stack
 
@@ -44,20 +73,25 @@ The initial Python integration with a local Large Language Model
 | Python | Backend development | In use |
 | Ollama | Local AI inference | In use |
 | Qwen3 | Large Language Model | Experimental |
-| FastAPI | Backend REST API | In use |
+| FastAPI | REST API | In use |
 | Uvicorn | ASGI application server | In use |
 | Pydantic | Data validation | In use |
-| Swagger UI / OpenAPI | Interactive API documentation | In use |
+| Swagger UI / OpenAPI | API documentation | In use |
+| pypdf | PDF extraction | In use |
+| python-multipart | File uploads | In use |
+| ReportLab | Synthetic PDF generation | Development |
 | pytest | Automated testing | In use |
 | HTTPX2 | API testing | In use |
 | Ruff | Static code analysis | In use |
 | Black | Code formatting | In use |
 | Git | Version control | In use |
 | GitHub Codespaces | Development environment | In use |
-| React / Next.js | Web interface | Proposed |
+| Embeddings | Semantic representation | Planned |
+| Vector database | Semantic search | Planned |
 | RAG | Document intelligence | Planned |
+| React / Next.js | Web interface | Proposed |
 | i18n | Internationalization | Planned |
-| Docker | Containerization and deployment | Planned |
+| Docker | Deployment | Planned |
 | GitHub Actions | Continuous integration | Planned |
 
 ## Project Structure
@@ -70,16 +104,78 @@ EporedIA/
 │       ├── __init__.py
 │       ├── main.py
 │       ├── schemas.py
-│       └── ai/
+│       ├── ai/
+│       │   ├── __init__.py
+│       │   └── ollama_client.py
+│       └── documents/
 │           ├── __init__.py
-│           └── ollama_client.py
+│           ├── pdf_extractor.py
+│           ├── text_chunker.py
+│           └── router.py
+├── examples/
+│   └── documents/
+├── scripts/
+│   └── generate_sample_pdfs.py
 ├── tests/
 │   ├── test_api.py
-│   └── test_ollama_client.py
+│   ├── test_ollama_client.py
+│   ├── test_pdf_extractor.py
+│   ├── test_text_chunker.py
+│   └── test_documents_api.py
 ├── .gitignore
 ├── README.md
 ├── requirements.txt
 └── requirements-dev.txt
+```
+
+## System Architecture
+
+### AI Generation Pipeline
+
+```text
+User request
+    ↓
+FastAPI
+    ↓
+Pydantic validation
+    ↓
+Ollama client
+    ↓
+Local language model
+    ↓
+Validated AI response
+```
+
+### Document Processing Pipeline
+
+```text
+PDF upload
+    ↓
+Document validation
+    ↓
+Text and metadata extraction
+    ↓
+Page-aware text chunking
+    ↓
+Structured JSON response
+```
+
+### Planned RAG Pipeline
+
+```text
+Document processing
+    ↓
+Embeddings
+    ↓
+Vector storage
+    ↓
+Semantic search
+    ↓
+Relevant context retrieval
+    ↓
+AI response generation
+    ↓
+Source citations
 ```
 
 ## Getting Started
@@ -131,8 +227,6 @@ The reload option is intended for development only.
 
 ### API Documentation
 
-Access the interactive API documentation:
-
 - Swagger UI: `http://127.0.0.1:8000/docs`
 - ReDoc: `http://127.0.0.1:8000/redoc`
 - OpenAPI schema: `http://127.0.0.1:8000/openapi.json`
@@ -140,14 +234,26 @@ Access the interactive API documentation:
 When using GitHub Codespaces, forward port 8000 and keep
 its visibility private.
 
-### Available Endpoints
+## API Reference
 
 | Method | Endpoint | Purpose |
 |---|---|---|
 | GET | /health | Check backend availability |
 | POST | /generate | Generate an AI response |
+| POST | /documents/upload | Extract and chunk a PDF |
 
-### Example AI Request
+### Health Check
+
+```bash
+curl http://127.0.0.1:8000/health
+```
+
+The health endpoint verifies backend availability,
+not the availability of the Ollama server.
+
+### AI Generation
+
+Example request:
 
 ```json
 {
@@ -161,15 +267,70 @@ Supported language codes:
 - `it` — Italian
 - `en` — English
 
-### Security Notice
+### Document Upload
 
-The API is currently intended for local development and testing.
-Authentication and production security are not yet implemented.
-Do not expose the API publicly or submit sensitive business data.
+Upload a PDF using Swagger UI or curl:
+
+```bash
+curl -X POST http://127.0.0.1:8000/documents/upload \
+  -F "file=@examples/documents/fattura_001.pdf"
+```
+
+The response includes:
+
+- Filename.
+- Document title and author.
+- Number of pages.
+- Extracted text for each page.
+- Number of generated chunks.
+- Original page references.
+- Chunk text and character offsets.
+
+Document upload does not require Ollama to be running.
+
+### HTTP Response Codes
+
+| Code | Meaning |
+|---|---|
+| 200 | Successful request |
+| 413 | PDF exceeds the maximum file size |
+| 415 | Unsupported document extension |
+| 422 | Invalid request or unprocessable PDF |
+| 502 | AI generation failed |
+
+## Synthetic Business Documents
+
+EporedIA includes a generator for fictional business documents
+in Italian and English.
+
+| Document | Language | Pages |
+|---|---|---:|
+| fattura_001.pdf | Italian | 1 |
+| contratto_fornitura_001.pdf | Italian | 2 |
+| purchase_order_001.pdf | English | 1 |
+| business_report_001.pdf | English | 2 |
+| procedura_aziendale_001.pdf | Italian | 1 |
+
+All documents contain fictional data and are intended for
+development, demonstrations and testing.
+
+Install the development dependencies:
+
+```bash
+python -m pip install -r requirements-dev.txt
+```
+
+Generate the example documents:
+
+```bash
+python scripts/generate_sample_pdfs.py
+```
+
+The generated files are located in `examples/documents/`.
 
 ## Development and Testing
 
-Install the application and development dependencies:
+Install application and development dependencies:
 
 ```bash
 python -m pip install -r requirements.txt
@@ -182,60 +343,66 @@ python -m pip install -r requirements-dev.txt
 python -m pytest -v
 ```
 
-The current test suite contains 23 passing test cases:
-
 | Component | Passing tests |
 |---|---:|
 | Ollama client | 15 |
-| FastAPI endpoints | 8 |
-| Total | 23 |
+| Core REST API | 8 |
+| PDF extractor | 12 |
+| Text chunker | 17 |
+| Document API | 11 |
+| Total | 63 |
 
-Test coverage includes:
+Tests cover:
 
-- AI response generation.
-- HTTP request parameters.
-- Connection errors and timeouts.
-- JSON and response validation.
-- Truncated response detection.
-- API health check.
-- Italian and English generation requests.
-- Invalid prompt and language validation.
-- AI service error handling.
+- AI response generation and error handling.
+- API request and response validation.
+- PDF text and metadata extraction.
+- Invalid and encrypted PDF detection.
+- Document processing limits.
+- Page reference preservation.
+- Text chunking and overlap.
+- File upload validation.
+- HTTP error responses.
 
-Tests use mocking and FastAPI TestClient with HTTPX2.
+Tests use mocked AI responses and synthetic PDF documents
+generated in memory.
+
 Neither Ollama nor Uvicorn needs to be running.
 
 ### Static Code Analysis
 
 ```bash
-python -m ruff check backend tests
+python -m ruff check backend tests scripts
 ```
 
 ### Code Formatting
 
-Check code formatting:
-
 ```bash
-python -m black --check backend tests
+python -m black --check backend tests scripts
 ```
 
 Apply automatic formatting:
 
 ```bash
-python -m black backend tests
+python -m black backend tests scripts
+```
+
+### Dependency Validation
+
+```bash
+python -m pip check
 ```
 
 ### Testing Limitations
 
 Automated tests validate software behavior and API contracts.
-They do not measure the factual accuracy or linguistic quality
-of the AI model.
+
+They do not measure AI factual accuracy, linguistic quality
+or comprehensive application security.
 
 ## Configuration
 
 ### AI Engine Configuration
-
-The Ollama client supports the following environment variables:
 
 | Variable | Default | Description |
 |---|---|---|
@@ -265,18 +432,35 @@ Generation parameters are currently defined in the Python client.
 | Maximum prompt length | 2000 characters |
 | Supported languages | Italian, English |
 
-Backend host, port and reload mode are configured through
-the Uvicorn startup command.
+### Document Processing Configuration
+
+| Parameter | Current Value |
+|---|---:|
+| Maximum PDF size | 10 MiB |
+| Maximum PDF pages | 200 |
+| Maximum extracted characters | 1,000,000 |
+| Default chunk size | 800 characters |
+| Default chunk overlap | 120 characters |
+
+Document processing limits are currently defined in the
+PDF extractor and text chunker modules.
+
+These limits are not a complete security boundary.
 
 ## Language Support
 
-The initial release will target:
+Current AI generation request languages:
 
 - Italian
 - English
 
-Future releases may include Spanish, French, German,
-Portuguese and additional languages.
+Future web interface localization:
+
+- Italian
+- English
+
+Additional planned languages include Spanish, French,
+German and Portuguese.
 
 ## Development Roadmap
 
@@ -305,12 +489,16 @@ Portuguese and additional languages.
 
 ### Phase 3 — Document Processing
 
-- [ ] PDF document upload
-- [ ] Text extraction
-- [ ] Document metadata management
-- [ ] Page reference preservation
-- [ ] Text chunking
-- [ ] Document processing tests
+- [x] PDF document upload
+- [x] Text extraction
+- [x] Document metadata extraction
+- [x] Page reference preservation
+- [x] Configurable text chunking
+- [x] Chunk character offset tracking
+- [x] Document validation and error handling
+- [x] Synthetic business documents
+- [x] Document processing tests
+- [x] Document API tests
 
 ### Phase 4 — RAG and Document Intelligence
 
@@ -342,6 +530,9 @@ Portuguese and additional languages.
 
 - [ ] Business process automation
 - [ ] Accounting and financial document analysis
+- [ ] OCR and scanned document processing
+- [ ] Advanced table extraction
+- [ ] Additional document formats
 - [ ] Additional languages
 - [ ] Advanced AI models and agents
 - [ ] Android and iOS applications
@@ -351,25 +542,39 @@ Portuguese and additional languages.
 
 - The application is currently in pre-alpha development.
 - Qwen3 1.7B is an experimental model, not the final model.
-- AI responses may contain inaccurate or incomplete information.
-- Model loading and inference times depend on available computing resources.
-- Response generation is currently limited to 100 tokens.
+- AI responses may contain inaccurate information.
+- Model performance depends on available computing resources.
+- Response generation is limited to 100 tokens.
 - User prompts are limited to 2000 characters.
 - Truncated responses are detected and rejected.
-- Italian and English generation is supported through prompt instructions,
-  but language compliance is not automatically verified.
-- Automated tests validate software behavior, not AI model accuracy.
-- Document processing, embeddings and RAG are not yet implemented.
+- Language compliance is not automatically verified.
+- Only PDFs with extractable text are supported.
+- Encrypted PDFs are not supported.
+- OCR and advanced table extraction are not available.
+- Text chunking is character-based rather than semantic.
+- Documents are not permanently stored by the application.
+- Embeddings, semantic search and RAG are not yet implemented.
+- AI generation is not yet connected to uploaded documents.
 - The graphical user interface is not yet available.
-- Authentication and production security are not yet implemented.
-- The API is intended for development and testing only.
+- Authentication and production security are not implemented.
 - Mobile and desktop applications are not yet available.
 
 ## Privacy and Security
 
 Development uses local AI inference within the development
-environment. Sensitive documents, credentials and API keys
-must not be committed to the repository.
+environment.
+
+Synthetic documents are used for testing.
+
+Sensitive documents, credentials and API keys must not be
+committed to the repository.
+
+Uploaded documents are processed without permanent application
+storage. Temporary upload handling may use disk storage.
+
+The API must not be exposed publicly until appropriate
+authentication, resource limits and production security
+controls have been implemented.
 
 ## License
 

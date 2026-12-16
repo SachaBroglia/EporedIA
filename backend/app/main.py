@@ -2,6 +2,7 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
 from backend.app.ai.ollama_client import generate_response
+from backend.app.documents.router import router as documents_router
 from backend.app.schemas import GenerationRequest, GenerationResponse
 
 app = FastAPI(
@@ -9,6 +10,8 @@ app = FastAPI(
     description="AI-powered platform for business operations and document intelligence.",
     version="0.1.0",
 )
+
+app.include_router(documents_router)
 
 
 class HealthResponse(BaseModel):
