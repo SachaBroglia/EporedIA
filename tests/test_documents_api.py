@@ -123,7 +123,9 @@ def test_upload_unsupported_extension(filename):
     )
 
     assert response.status_code == 415
-    assert response.json()["detail"] == ("Only PDF documents are supported.")
+    assert response.json()["detail"] == (
+        "Only PDF, JPEG and PNG documents are supported."
+    )
 
 
 @pytest.mark.parametrize(

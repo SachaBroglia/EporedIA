@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 
-from backend.app.documents.pdf_extractor import PDFDocument
+from backend.app.documents.models import Document
 
 DEFAULT_CHUNK_SIZE = 800
 DEFAULT_CHUNK_OVERLAP = 120
@@ -17,7 +17,7 @@ class TextChunk:
 
 
 def chunk_document(
-    document: PDFDocument,
+    document: Document,
     chunk_size: int = DEFAULT_CHUNK_SIZE,
     overlap: int = DEFAULT_CHUNK_OVERLAP,
 ) -> tuple[TextChunk, ...]:

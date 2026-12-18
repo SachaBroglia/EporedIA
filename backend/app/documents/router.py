@@ -1,8 +1,15 @@
-from typing import Annotated
+from pathlib import Path
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, File, HTTPException, UploadFile
 from pydantic import BaseModel
 
+from backend.app.documents.ocr_extractor import (
+    MAX_IMAGE_SIZE,
+    OCRExtractionError,
+    OCRServiceError,
+    extract_image_document,
+)
 from backend.app.documents.pdf_extractor import (
     MAX_PDF_SIZE,
     PDFExtractionError,
@@ -15,10 +22,17 @@ router = APIRouter(
     tags=["Documents"],
 )
 
+IMAGE_EXTENSIONS = {
+    ".jpg": "JPEG",
+    ".jpeg": "JPEG",
+    ".png": "PNG",
+}
 
-class PDFPageResponse(BaseModel):
+
+class DocumentPageResponse(BaseModel):
     page_number: int
     text: str
+    extraction_method: Literal["text", "ocr", "empty"]
 
 
 class TextChunkResponse(BaseModel):
@@ -30,60 +44,93 @@ class TextChunkResponse(BaseModel):
     text: str
 
 
-class PDFUploadResponse(BaseModel):
+class DocumentUploadResponse(BaseModel):
     filename: str
+    source_format: str
     title: str | None
     author: str | None
     page_count: int
     chunk_count: int
-    pages: list[PDFPageResponse]
+    pages: list[DocumentPageResponse]
     chunks: list[TextChunkResponse]
 
 
-@router.post("/upload", response_model=PDFUploadResponse)
+@router.post("/upload", response_model=DocumentUploadResponse)
 def upload_document(
-    file: Annotated[UploadFile, File(description="PDF document")],
-) -> PDFUploadResponse:
-    """Upload, extract and chunk a PDF document."""
+    file: Annotated[
+        UploadFile,
+        File(description="PDF, JPEG or PNG document"),
+    ],
+) -> DocumentUploadResponse:
+    """Upload, extract and chunk a supported document."""
 
     filename = (file.filename or "").replace("\\", "/").rsplit("/", 1)[-1]
 
-    if not filename.lower().endswith(".pdf"):
+    extension = Path(filename).suffix.lower()
+
+    if extension != ".pdf" and extension not in IMAGE_EXTENSIONS:
         raise HTTPException(
             status_code=415,
-            detail="Only PDF documents are supported.",
+            detail="Only PDF, JPEG and PNG documents are supported.",
         )
 
-    content = file.file.read(MAX_PDF_SIZE + 1)
+    is_pdf = extension == ".pdf"
 
-    if len(content) > MAX_PDF_SIZE:
+    size_limit = MAX_PDF_SIZE if is_pdf else MAX_IMAGE_SIZE
+
+    content = file.file.read(size_limit + 1)
+
+    if len(content) > size_limit:
+        document_type = "PDF" if is_pdf else "image"
+
         raise HTTPException(
             status_code=413,
-            detail="The PDF exceeds the maximum file size.",
+            detail=f"The {document_type} exceeds the maximum file size.",
         )
 
     try:
-        document = extract_pdf(content, filename)
-    except PDFExtractionError as exc:
+        if is_pdf:
+            document = extract_pdf(content, filename)
+        else:
+            document = extract_image_document(
+                content,
+                filename,
+                expected_format=IMAGE_EXTENSIONS[extension],
+            )
+
+    except (PDFExtractionError, OCRExtractionError) as exc:
         raise HTTPException(
             status_code=422,
             detail=str(exc),
         ) from exc
 
+    except OCRServiceError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="The OCR service failed or is unavailable.",
+        ) from exc
+
     chunks = chunk_document(document)
 
-    return PDFUploadResponse(
+    return DocumentUploadResponse(
         filename=document.filename,
+        source_format=document.source_format,
         title=document.title,
         author=document.author,
         page_count=document.page_count,
         chunk_count=len(chunks),
         pages=[
-            PDFPageResponse.model_validate(page, from_attributes=True)
+            DocumentPageResponse.model_validate(
+                page,
+                from_attributes=True,
+            )
             for page in document.pages
         ],
         chunks=[
-            TextChunkResponse.model_validate(chunk, from_attributes=True)
+            TextChunkResponse.model_validate(
+                chunk,
+                from_attributes=True,
+            )
             for chunk in chunks
         ],
     )
