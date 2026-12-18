@@ -102,7 +102,7 @@ def test_generate_response_request_parameters():
         assert payload["stream"] is False
         assert payload["think"] is False
         assert payload["options"]["temperature"] == 0.2
-        assert payload["options"]["num_predict"] == 100
+        assert payload["options"]["num_predict"] == 256
 
         assert mock_urlopen.call_args.kwargs["timeout"] == OLLAMA_TIMEOUT
 

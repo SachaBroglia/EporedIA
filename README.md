@@ -22,11 +22,20 @@ Completed development phases:
 - Phase 3 — Document Processing and OCR
 - Phase 4 — RAG and Document Intelligence
 
-Next development phase:
+Current development phase:
 
-- Phase 5 — Multilingual Web Application
+- Phase 5 — Multilingual Web Application (in progress)
 
 ## Current Features
+
+### Web Application
+
+- Responsive multilingual dashboard.
+- Italian and English interface localization.
+- AI assistant connected to the Python backend.
+- Server-side API integration through Next.js.
+- Temporary interaction history and error handling.
+- Successful production build and TypeScript validation.
 
 ### Artificial Intelligence
 
@@ -133,8 +142,11 @@ Next development phase:
 | Qwen3 Embedding 0.6B | Semantic representation | In use |
 | In-memory vector store | Semantic search | In use |
 | RAG | Document intelligence | Experimental |
-| React / Next.js | Web interface | Proposed |
-| i18n | Internationalization | Planned |
+| React / Next.js | Web interface | In use |
+| TypeScript | Type-safe frontend development | In use |
+| Tailwind CSS | Responsive styling | In use |
+| ESLint | Frontend code analysis | In use |
+| i18n | Internationalization | In use |
 | Docker | Deployment | Planned |
 | GitHub Actions | Continuous integration | Planned |
 
@@ -693,7 +705,7 @@ linguistic quality, OCR accuracy or application security.
 | Parameter | Current Value |
 |---|---|
 | Temperature | 0.2 |
-| Default maximum generated tokens | 100 |
+| Default maximum generated tokens | 256 |
 | RAG maximum generated tokens | 256 |
 | Maximum configurable generation token limit | 512 |
 | Thinking mode | Disabled |
@@ -840,12 +852,12 @@ German and Portuguese.
 
 ### Phase 5 — Multilingual Web Application
 
-- [ ] Frontend architecture
-- [ ] Responsive user interface
-- [ ] Italian and English localization
-- [ ] Language selection
+- [x] Frontend architecture
+- [x] Responsive user interface
+- [x] Italian and English localization
+- [x] Language selection
 - [ ] Document management interface
-- [ ] AI conversation interface
+- [x] AI conversation interface (independent requests and temporary history)
 - [ ] Camera-based document acquisition
 - [ ] Image and document upload interface
 
@@ -880,7 +892,7 @@ German and Portuguese.
 - Qwen3 1.7B is an experimental model, not the final model.
 - AI responses may contain inaccurate information.
 - Model performance depends on available computing resources.
-- Standard generation uses a default limit of 100 tokens.
+- Standard generation uses a default limit of 256 tokens.
 - RAG generation uses a limit of 256 tokens.
 - User prompts are limited to 2000 characters.
 - Truncated responses are detected and rejected.
