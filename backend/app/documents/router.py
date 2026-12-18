@@ -4,6 +4,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, File, HTTPException, UploadFile
 from pydantic import BaseModel
 
+from backend.app.documents.models import Document
 from backend.app.documents.ocr_extractor import (
     MAX_IMAGE_SIZE,
     OCRExtractionError,
@@ -55,14 +56,12 @@ class DocumentUploadResponse(BaseModel):
     chunks: list[TextChunkResponse]
 
 
-@router.post("/upload", response_model=DocumentUploadResponse)
-def upload_document(
-    file: Annotated[
-        UploadFile,
-        File(description="PDF, JPEG or PNG document"),
-    ],
-) -> DocumentUploadResponse:
-    """Upload, extract and chunk a supported document."""
+def load_uploaded_document(
+    file: UploadFile,
+    *,
+    remaining_bytes: int | None = None,
+) -> tuple[Document, bytes]:
+    """Validate, read and extract an uploaded document."""
 
     filename = (file.filename or "").replace("\\", "/").rsplit("/", 1)[-1]
 
@@ -78,7 +77,11 @@ def upload_document(
 
     size_limit = MAX_PDF_SIZE if is_pdf else MAX_IMAGE_SIZE
 
-    content = file.file.read(size_limit + 1)
+    read_limit = (
+        size_limit if remaining_bytes is None else min(size_limit, remaining_bytes)
+    )
+
+    content = file.file.read(read_limit + 1)
 
     if len(content) > size_limit:
         document_type = "PDF" if is_pdf else "image"
@@ -86,6 +89,12 @@ def upload_document(
         raise HTTPException(
             status_code=413,
             detail=f"The {document_type} exceeds the maximum file size.",
+        )
+
+    if len(content) > read_limit:
+        raise HTTPException(
+            status_code=413,
+            detail="The total upload size exceeds the allowed limit.",
         )
 
     try:
@@ -109,6 +118,20 @@ def upload_document(
             status_code=503,
             detail="The OCR service failed or is unavailable.",
         ) from exc
+
+    return document, content
+
+
+@router.post("/upload", response_model=DocumentUploadResponse)
+def upload_document(
+    file: Annotated[
+        UploadFile,
+        File(description="PDF, JPEG or PNG document"),
+    ],
+) -> DocumentUploadResponse:
+    """Upload, extract and chunk a supported document."""
+
+    document, _ = load_uploaded_document(file)
 
     chunks = chunk_document(document)
 

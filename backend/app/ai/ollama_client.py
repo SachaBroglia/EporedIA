@@ -7,20 +7,43 @@ OLLAMA_URL = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen3:1.7b")
 OLLAMA_TIMEOUT = int(os.getenv("OLLAMA_TIMEOUT", "120"))
 
+DEFAULT_MAX_TOKENS = 100
+MAX_GENERATION_TOKENS = 512
 
-def generate_response(prompt: str) -> str:
+
+def generate_response(
+    prompt: str,
+    *,
+    max_tokens: int = DEFAULT_MAX_TOKENS,
+    system_prompt: str | None = None,
+    response_schema: dict[str, object] | None = None,
+) -> str:
     """Generate a response using the configured Ollama model."""
 
-    payload = {
+    if isinstance(max_tokens, bool) or not isinstance(max_tokens, int):
+        raise TypeError("Maximum tokens must be an integer.")
+
+    if not 1 <= max_tokens <= MAX_GENERATION_TOKENS:
+        raise ValueError(
+            f"Maximum tokens must be between 1 and " f"{MAX_GENERATION_TOKENS}."
+        )
+
+    payload: dict[str, object] = {
         "model": OLLAMA_MODEL,
         "prompt": prompt,
         "stream": False,
         "think": False,
         "options": {
             "temperature": 0.2,
-            "num_predict": 100,
+            "num_predict": max_tokens,
         },
     }
+
+    if system_prompt is not None:
+        payload["system"] = system_prompt
+
+    if response_schema is not None:
+        payload["format"] = response_schema
 
     request = Request(
         url=f"{OLLAMA_URL}/api/generate",

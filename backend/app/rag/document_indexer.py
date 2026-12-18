@@ -47,9 +47,7 @@ def build_document_index(
         raise ValueError("At least one document is required.")
 
     if len(sources) > MAX_INDEX_DOCUMENTS:
-        raise ValueError(
-            "The maximum number of indexed documents was exceeded."
-        )
+        raise ValueError("The maximum number of indexed documents was exceeded.")
 
     identifiers = [source.document_id for source in sources]
 
@@ -60,26 +58,17 @@ def build_document_index(
 
     for source in sources:
         if not source.document_id.strip():
-            raise ValueError(
-                "A document identifier is required."
-            )
+            raise ValueError("A document identifier is required.")
 
         chunks = chunk_document(source.document)
 
         if not chunks:
-            raise ValueError(
-                "A document contains no indexable text."
-            )
+            raise ValueError("A document contains no indexable text.")
 
-        indexed_chunks.extend(
-            (source.document_id, chunk)
-            for chunk in chunks
-        )
+        indexed_chunks.extend((source.document_id, chunk) for chunk in chunks)
 
         if len(indexed_chunks) > MAX_INDEX_CHUNKS:
-            raise ValueError(
-                "The maximum number of indexed chunks was exceeded."
-            )
+            raise ValueError("The maximum number of indexed chunks was exceeded.")
 
     entries = []
 
@@ -88,13 +77,9 @@ def build_document_index(
         len(indexed_chunks),
         MAX_EMBEDDING_BATCH_SIZE,
     ):
-        batch = indexed_chunks[
-            start : start + MAX_EMBEDDING_BATCH_SIZE
-        ]
+        batch = indexed_chunks[start : start + MAX_EMBEDDING_BATCH_SIZE]
 
-        embeddings = generate_embeddings(
-            [chunk.text for _, chunk in batch]
-        )
+        embeddings = generate_embeddings([chunk.text for _, chunk in batch])
 
         entries.extend(
             VectorEntry(

@@ -31,9 +31,7 @@ def find_matching_documents(
 ) -> frozenset[str]:
     """Find documents containing the requested identifiers."""
 
-    matches: dict[str, set[str]] = {
-        identifier: set() for identifier in identifiers
-    }
+    matches: dict[str, set[str]] = {identifier: set() for identifier in identifiers}
 
     for entry in store.entries:
         available = extract_identifiers(entry.chunk.text)
@@ -77,8 +75,7 @@ def find_matching_pages(
     return frozenset(
         page
         for page in all_pages
-        if page[0] not in ambiguous_documents
-        or page in matching_pages
+        if page[0] not in ambiguous_documents or page in matching_pages
     )
 
 
@@ -100,14 +97,10 @@ def retrieve(
         raise ValueError("Top K must be greater than zero.")
 
     if min_score is not None and not -1 <= min_score <= 1:
-        raise ValueError(
-            "Minimum similarity must be between -1 and 1."
-        )
+        raise ValueError("Minimum similarity must be between -1 and 1.")
 
     if store.embedding_model != EMBEDDING_MODEL:
-        raise ValueError(
-            "The embedding model does not match the index."
-        )
+        raise ValueError("The embedding model does not match the index.")
 
     identifiers = extract_identifiers(question)
 
@@ -146,6 +139,5 @@ def retrieve(
     return tuple(
         result
         for result in results
-        if (result.document_id, result.chunk.page_number)
-        in allowed_pages
+        if (result.document_id, result.chunk.page_number) in allowed_pages
     )[:top_k]

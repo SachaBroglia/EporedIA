@@ -63,10 +63,7 @@ def test_generate_embeddings_success(monkeypatch):
     assert payload["input"] == ["Invoice", "Contract"]
     assert payload["truncate"] is False
 
-    assert (
-        mock_urlopen.call_args.kwargs["timeout"]
-        == EMBEDDING_TIMEOUT
-    )
+    assert mock_urlopen.call_args.kwargs["timeout"] == EMBEDDING_TIMEOUT
 
 
 def test_embed_query(monkeypatch):
@@ -83,10 +80,7 @@ def test_embed_query(monkeypatch):
     assert result == (0.6, 0.8)
 
     mock_generate.assert_called_once_with(
-        (
-            f"Instruct: {QUERY_INSTRUCTION}\n"
-            "Query: Invoice payment terms",
-        )
+        ((f"Instruct: {QUERY_INSTRUCTION}\n" "Query: Invoice payment terms"),)
     )
 
 

@@ -20,10 +20,11 @@ Completed development phases:
 - Phase 1 — AI Foundation
 - Phase 2 — REST API Backend
 - Phase 3 — Document Processing and OCR
+- Phase 4 — RAG and Document Intelligence
 
 Next development phase:
 
-- Phase 4 — RAG and Document Intelligence
+- Phase 5 — Multilingual Web Application
 
 ## Current Features
 
@@ -35,6 +36,8 @@ Next development phase:
 - Italian and English generation requests.
 - HTTP, connection and timeout error handling.
 - AI response validation and truncation detection.
+- Configurable generation token limits.
+- System prompts and structured JSON generation.
 
 ### Backend API
 
@@ -45,6 +48,7 @@ Next development phase:
 - AI generation endpoint.
 - Unified multiformat document upload API.
 - Modular API routing.
+- Multidocument RAG question-answering endpoint.
 
 ### Document Intelligence Foundation
 
@@ -67,9 +71,23 @@ Next development phase:
 - Document size and processing limits.
 - Synthetic business document generation.
 
+### Retrieval-Augmented Generation (RAG)
+
+- Multilingual Qwen3 embeddings.
+- Batch embedding generation.
+- In-memory vector indexing and cosine similarity search.
+- SHA-256 document identification and duplicate detection.
+- Exact identifier matching combined with semantic retrieval.
+- Page-level filtering for documents with multiple identifiers.
+- Document-grounded AI answers in Italian and English.
+- Structured responses with validated source identifiers.
+- Document, page and chunk citations.
+- Explicit insufficient-information responses.
+- Request-scoped document indexes without permanent storage.
+
 ### Software Quality
 
-- 107 passing automated test cases.
+- 228 passing automated test cases.
 - Static code analysis with Ruff.
 - Consistent code formatting with Black.
 - Isolated Python development environment.
@@ -112,9 +130,9 @@ Next development phase:
 | Black | Code formatting | In use |
 | Git | Version control | In use |
 | GitHub Codespaces | Development environment | In use |
-| Embeddings | Semantic representation | Planned |
-| Vector storage | Semantic search | Planned |
-| RAG | Document intelligence | Planned |
+| Qwen3 Embedding 0.6B | Semantic representation | In use |
+| In-memory vector store | Semantic search | In use |
+| RAG | Document intelligence | Experimental |
 | React / Next.js | Web interface | Proposed |
 | i18n | Internationalization | Planned |
 | Docker | Deployment | Planned |
@@ -132,14 +150,22 @@ EporedIA/
 │       ├── schemas.py
 │       ├── ai/
 │       │   ├── __init__.py
-│       │   └── ollama_client.py
-│       └── documents/
+│       │   ├── ollama_client.py
+│       │   └── embedding_client.py
+│       ├── documents/
+│       │   ├── __init__.py
+│       │   ├── models.py
+│       │   ├── pdf_extractor.py
+│       │   ├── pdf_ocr.py
+│       │   ├── ocr_extractor.py
+│       │   ├── text_chunker.py
+│       │   └── router.py
+│       └── rag/
 │           ├── __init__.py
-│           ├── models.py
-│           ├── pdf_extractor.py
-│           ├── pdf_ocr.py
-│           ├── ocr_extractor.py
-│           ├── text_chunker.py
+│           ├── vector_store.py
+│           ├── document_indexer.py
+│           ├── retriever.py
+│           ├── answer_generator.py
 │           └── router.py
 ├── examples/
 │   └── documents/
@@ -155,7 +181,13 @@ EporedIA/
 │   ├── test_documents_api.py
 │   ├── test_ocr_extractor.py
 │   ├── test_pdf_ocr.py
-│   └── test_multiformat_api.py
+│   ├── test_multiformat_api.py
+│   ├── test_embedding_client.py
+│   ├── test_vector_store.py
+│   ├── test_document_indexer.py
+│   ├── test_retriever.py
+│   ├── test_answer_generator.py
+│   └── test_rag_api.py
 ├── .gitignore
 ├── README.md
 ├── requirements.txt
@@ -218,23 +250,37 @@ PDFium rendering calls are protected by a threading lock.
 
 The original page number and extraction method are preserved.
 
-### Planned RAG Pipeline
+### RAG Pipeline
 
 ```text
-Document processing
-    ↓
-Embeddings
-    ↓
-Vector storage
-    ↓
-Semantic search
-    ↓
-Relevant context retrieval
-    ↓
-AI response generation
-    ↓
-Source citations
+Uploaded documents                    User question
+        ↓                                   │
+PDF extraction or OCR                       │
+        ↓                                   │
+SHA-256 identification and chunking         │
+        ↓                                   │
+Batch embeddings                            │
+        ↓                                   ↓
+In-memory vector index ───→ Identifier matching
+                                     ↓
+                       Query embedding and semantic search
+                                     ↓
+                            Page-level filtering
+                                     ↓
+                          Relevant document context
+                                     ↓
+                          Structured AI response
+                                     ↓
+                        Validated source citations
 ```
+
+If an explicit document identifier cannot be found, the
+application can return an insufficient-information response
+without calling the generation model.
+
+Citation validation confirms that the referenced source exists
+in the retrieved context. It does not independently establish
+the factual accuracy of every generated statement.
 
 ## Getting Started
 
@@ -291,14 +337,26 @@ Start Ollama in a separate terminal:
 ollama serve
 ```
 
-Download the experimental AI model:
+In another terminal, download the generation and embedding models:
 
 ```bash
 ollama pull qwen3:1.7b
+ollama pull qwen3-embedding:0.6b
 ```
 
-Ollama is required for AI generation, but not for document
-processing or OCR.
+Ollama is required for AI generation and RAG, but not for
+standalone document processing or OCR.
+
+For memory-constrained development environments, stop any
+running Ollama server and optionally start it with:
+
+```bash
+OLLAMA_MAX_LOADED_MODELS=1 OLLAMA_NUM_PARALLEL=1 ollama serve
+```
+
+This configuration was used successfully in the development
+Codespace after a model-loading timeout. It limits concurrent
+model loading at the cost of additional model-switching latency.
 
 ### Start the Backend
 
@@ -326,6 +384,7 @@ its visibility private.
 | GET | /health | Check backend availability |
 | POST | /generate | Generate an AI response |
 | POST | /documents/upload | Extract and chunk a document |
+| POST | /rag/ask | Answer questions using uploaded documents |
 
 ### Health Check
 
@@ -396,15 +455,54 @@ The response includes:
 
 Uploaded images are represented as single-page documents.
 
+### Document Question Answering (RAG)
+
+**Endpoint:** `POST /rag/ask`
+
+**Content type:** `multipart/form-data`
+
+| Field | Type | Description |
+|---|---|---|
+| files | File array | One or more PDF, JPEG or PNG documents |
+| question | String | Question about the uploaded documents |
+| language | String | `it` or `en` (default: `it`) |
+
+Example using synthetic documents:
+
+```bash
+curl -X POST http://127.0.0.1:8000/rag/ask \
+  -F "files=@examples/documents/contratto_fornitura_001.pdf" \
+  -F "files=@examples/documents/invoice_ocr_001.png" \
+  -F "question=Quali sono le condizioni di pagamento del contratto CF-2026-001?" \
+  -F "language=it"
+```
+
+The response contains:
+
+- `answer`: generated answer in the selected language.
+- `citations`: associated document and chunk references.
+- `insufficient_information`: whether the available information is insufficient.
+- `language`: selected response language.
+
+Each citation includes a source identifier, SHA-256 document
+identifier, filename, page number, chunk index, similarity
+score and extracted source text.
+
+Similarity scores represent vector similarity, not calibrated
+confidence in the correctness of an answer.
+
+The index is rebuilt for each request and is not shared
+with other requests.
+
 ### HTTP Response Codes
 
 | Code | Meaning |
 |---|---|
 | 200 | Successful request |
-| 413 | Document exceeds the maximum file size |
+| 413 | File size, aggregate upload size or document count limit exceeded |
 | 415 | Unsupported document extension |
 | 422 | Invalid request or unprocessable document |
-| 502 | AI generation failed |
+| 502 | AI generation or document intelligence processing failed |
 | 503 | OCR service failed or is unavailable |
 
 ## Synthetic Business Documents
@@ -468,7 +566,13 @@ python -m pytest -v
 | Image OCR | 15 |
 | Scanned and mixed PDF processing | 14 |
 | Multiformat document API | 15 |
-| Total | 107 |
+| Embedding client | 31 |
+| Vector store | 35 |
+| Document indexer | 11 |
+| Document retriever | 13 |
+| RAG answer generator | 17 |
+| RAG API | 14 |
+| Total | 228 |
 
 Tests cover:
 
@@ -486,6 +590,14 @@ Tests cover:
 - Hybrid PDF extraction.
 - File upload validation.
 - HTTP error responses.
+- Embedding request and vector validation.
+- Batch indexing and duplicate document detection.
+- Cosine similarity and identifier-based retrieval.
+- Page-level retrieval filtering.
+- Structured RAG answer validation.
+- Document citation validation.
+- Insufficient-information handling.
+- Multidocument RAG API validation.
 
 Automated tests use mocked AI and OCR responses,
 synthetic documents and actual PDF rendering.
@@ -508,6 +620,30 @@ documents.
 
 Systematic OCR accuracy evaluation on real-world photographs
 and low-quality scans remains planned.
+
+### Manual RAG Validation
+
+Initial integration tests used synthetic business documents in
+a CPU-only GitHub Codespace.
+
+| Scenario | Observed result |
+|---|---|
+| Italian supply contract | Payment within 60 days of invoice issuance |
+| English invoice image | Total amount of EUR 1,800.00 |
+| Unknown invoice identifier | Insufficient information, without citations |
+| Mixed PDF and image upload | Correct contract and page citation |
+| Image upload through Swagger UI | Successful OCR-based answer |
+
+A nine-document indexing test produced 13 chunks with
+1024-dimensional embeddings.
+
+A subsequent five-chunk RAG test recorded approximately
+13.48 seconds for indexing, 32.62 seconds for the Italian
+answer and 37.51 seconds for the English answer.
+
+These observations are limited development measurements,
+not production performance benchmarks or comprehensive
+AI accuracy evaluations.
 
 ### Static Code Analysis
 
@@ -548,16 +684,36 @@ linguistic quality, OCR accuracy or application security.
 |---|---|---|
 | OLLAMA_URL | http://127.0.0.1:11434 | Ollama server URL |
 | OLLAMA_MODEL | qwen3:1.7b | AI model identifier |
-| OLLAMA_TIMEOUT | 120 | HTTP timeout in seconds |
+| OLLAMA_TIMEOUT | 120 | Generation HTTP timeout in seconds |
+| OLLAMA_EMBEDDING_MODEL | qwen3-embedding:0.6b | Embedding model identifier |
+| OLLAMA_EMBEDDING_TIMEOUT | 120 | Embedding HTTP timeout in seconds |
 
 ### AI Generation Parameters
 
 | Parameter | Current Value |
 |---|---|
 | Temperature | 0.2 |
-| Maximum generated tokens | 100 |
+| Default maximum generated tokens | 100 |
+| RAG maximum generated tokens | 256 |
+| Maximum configurable generation token limit | 512 |
 | Thinking mode | Disabled |
 | Streaming | Disabled |
+
+### RAG Configuration
+
+| Parameter | Current Value |
+|---|---|
+| Default embedding dimensions observed | 1024 |
+| Embedding batch size limit | 8 |
+| Maximum embedding input length | 4000 characters |
+| Similarity metric | Cosine similarity |
+| Maximum indexed documents | 10 |
+| Maximum indexed chunks | 64 |
+| Maximum retrieved chunks per RAG answer | 3 |
+| Maximum aggregate RAG upload size | 25 MiB |
+| Maximum question length | 2000 characters |
+| Vector storage | Request-scoped, in memory |
+| Document identification | SHA-256 |
 
 ### Backend Configuration
 
@@ -603,7 +759,7 @@ These limits are not a complete security boundary.
 
 ## Language Support
 
-Current AI generation request languages:
+Current AI and RAG generation request languages:
 
 - Italian
 - English
@@ -668,12 +824,19 @@ German and Portuguese.
 
 ### Phase 4 — RAG and Document Intelligence
 
-- [ ] Embeddings
-- [ ] Vector storage
-- [ ] Semantic search
-- [ ] Retrieval-Augmented Generation (RAG)
-- [ ] Document source citations
-- [ ] AI response quality evaluation
+- [x] Multilingual embeddings
+- [x] In-memory vector storage
+- [x] Semantic search
+- [x] Batch document indexing
+- [x] Identifier-aware retrieval
+- [x] Page-level document filtering
+- [x] Retrieval-Augmented Generation (RAG)
+- [x] Structured AI responses
+- [x] Document source citations
+- [x] Insufficient-information handling
+- [x] Multidocument RAG API
+- [x] Initial evaluation using synthetic documents
+- [x] Automated indexing, retrieval and RAG tests
 
 ### Phase 5 — Multilingual Web Application
 
@@ -692,6 +855,9 @@ German and Portuguese.
 - [ ] Continuous integration
 - [ ] Performance optimization
 - [ ] Real-world OCR accuracy evaluation
+- [ ] Comprehensive RAG retrieval and factual accuracy evaluation
+- [ ] Persistent document indexing and storage
+- [ ] Retrieval threshold calibration
 - [ ] Docker deployment
 - [ ] Production documentation
 
@@ -714,7 +880,8 @@ German and Portuguese.
 - Qwen3 1.7B is an experimental model, not the final model.
 - AI responses may contain inaccurate information.
 - Model performance depends on available computing resources.
-- Response generation is limited to 100 tokens.
+- Standard generation uses a default limit of 100 tokens.
+- RAG generation uses a limit of 256 tokens.
 - User prompts are limited to 2000 characters.
 - Truncated responses are detected and rejected.
 - Language compliance is not automatically verified.
@@ -732,8 +899,20 @@ German and Portuguese.
 - Structured invoice field extraction and validation are not implemented.
 - Text chunking is character-based rather than semantic.
 - Documents are not permanently stored by the application.
-- Embeddings, semantic search and RAG are not yet implemented.
-- AI generation is not yet connected to uploaded documents.
+- RAG indexes are rebuilt for each request.
+- Persistent vector storage and caching are not implemented.
+- Retrieval uses exact matching for structured document identifiers.
+- OCR errors may prevent exact identifier matching.
+- Page filtering may exclude relevant pages without matching
+  identifiers in documents containing multiple identifiers.
+- Multiple document identifiers on the same page are not
+  independently segmented.
+- Exact file duplicates are rejected, but different files may
+  contain duplicate information, such as copies of invoice scans.
+- Similarity thresholds have not been comprehensively calibrated.
+- Validated citations do not guarantee factual accuracy.
+- CPU-only inference and model switching may cause high latency.
+- RAG quality has only been initially evaluated on synthetic documents.
 - The graphical user interface is not yet available.
 - Camera-based acquisition is not yet implemented.
 - Authentication and production security are not implemented.
@@ -755,8 +934,17 @@ storage. Temporary upload handling may use disk storage.
 Application-level file size limits do not provide comprehensive
 protection against resource exhaustion or malicious files.
 
-OCR-generated information, particularly financial data,
-must be verified before being used in business processes.
+OCR-generated and AI-generated information, particularly
+financial data, must be verified before being used in
+business processes.
+
+RAG document contents are treated as untrusted data.
+System instructions and structured response validation
+reduce some risks, but do not provide comprehensive
+protection against prompt injection or malicious documents.
+
+No authentication, persistent document access controls
+or production-grade request throttling are implemented.
 
 The API must not be exposed publicly until appropriate
 authentication, resource limits and production security
@@ -771,5 +959,3 @@ No license has been assigned at this stage.
 Sacha Giuseppe Broglia
 
 ---
-
-EporedIA is inspired by Eporedia, the ancient name of Ivrea, Italy.

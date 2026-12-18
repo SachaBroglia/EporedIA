@@ -39,9 +39,7 @@ def make_store():
 
 
 def test_vector_normalization():
-    assert normalize_vector((3.0, 4.0)) == pytest.approx(
-        (0.6, 0.8)
-    )
+    assert normalize_vector((3.0, 4.0)) == pytest.approx((0.6, 0.8))
 
 
 @pytest.mark.parametrize(
@@ -104,9 +102,7 @@ def test_search_ranking():
         "doc-3",
     ]
 
-    assert [result.score for result in results] == pytest.approx(
-        [1.0, 0.6, 0.0]
-    )
+    assert [result.score for result in results] == pytest.approx([1.0, 0.6, 0.0])
 
     assert results[0].chunk.filename == "document.pdf"
     assert results[0].chunk.page_number == 1

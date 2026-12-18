@@ -4,24 +4,17 @@ from math import hypot, isfinite
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-OLLAMA_URL = os.getenv(
-    "OLLAMA_URL", "http://127.0.0.1:11434"
-).rstrip("/")
+OLLAMA_URL = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
 
-EMBEDDING_MODEL = os.getenv(
-    "OLLAMA_EMBEDDING_MODEL", "qwen3-embedding:0.6b"
-)
+EMBEDDING_MODEL = os.getenv("OLLAMA_EMBEDDING_MODEL", "qwen3-embedding:0.6b")
 
-EMBEDDING_TIMEOUT = int(
-    os.getenv("OLLAMA_EMBEDDING_TIMEOUT", "120")
-)
+EMBEDDING_TIMEOUT = int(os.getenv("OLLAMA_EMBEDDING_TIMEOUT", "120"))
 
 MAX_EMBEDDING_BATCH_SIZE = 8
 MAX_EMBEDDING_INPUT_LENGTH = 4000
 
 QUERY_INSTRUCTION = (
-    "Retrieve relevant business documents "
-    "that answer the user question."
+    "Retrieve relevant business documents " "that answer the user question."
 )
 
 
@@ -33,19 +26,13 @@ def validate_vector(vector: object) -> tuple[float, ...]:
     """Validate a numerical embedding vector."""
 
     if not isinstance(vector, list) or not vector:
-        raise EmbeddingError(
-            "Ollama returned an invalid embedding vector."
-        )
+        raise EmbeddingError("Ollama returned an invalid embedding vector.")
 
     values = []
 
     for value in vector:
-        if isinstance(value, bool) or not isinstance(
-            value, (int, float)
-        ):
-            raise EmbeddingError(
-                "The embedding contains a non-numeric value."
-            )
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise EmbeddingError("The embedding contains a non-numeric value.")
 
         try:
             number = float(value)
@@ -55,18 +42,14 @@ def validate_vector(vector: object) -> tuple[float, ...]:
             ) from exc
 
         if not isfinite(number):
-            raise EmbeddingError(
-                "The embedding contains a non-finite value."
-            )
+            raise EmbeddingError("The embedding contains a non-finite value.")
 
         values.append(number)
 
     norm = hypot(*values)
 
     if not isfinite(norm) or norm == 0:
-        raise EmbeddingError(
-            "The embedding has an invalid vector norm."
-        )
+        raise EmbeddingError("The embedding has an invalid vector norm.")
 
     return tuple(values)
 
@@ -83,9 +66,7 @@ def generate_embeddings(
         raise ValueError("At least one text is required.")
 
     if len(texts) > MAX_EMBEDDING_BATCH_SIZE:
-        raise ValueError(
-            "The embedding batch exceeds the maximum size."
-        )
+        raise ValueError("The embedding batch exceeds the maximum size.")
 
     for text in texts:
         if not isinstance(text, str):
@@ -95,9 +76,7 @@ def generate_embeddings(
             raise ValueError("Embedding text cannot be empty.")
 
         if len(text) > MAX_EMBEDDING_INPUT_LENGTH:
-            raise ValueError(
-                "Embedding text exceeds the maximum length."
-            )
+            raise ValueError("Embedding text exceeds the maximum length.")
 
     payload = {
         "model": EMBEDDING_MODEL,
@@ -120,51 +99,31 @@ def generate_embeddings(
             result = json.load(response)
 
     except HTTPError as exc:
-        raise EmbeddingError(
-            f"Ollama returned HTTP error {exc.code}."
-        ) from exc
+        raise EmbeddingError(f"Ollama returned HTTP error {exc.code}.") from exc
 
     except TimeoutError as exc:
-        raise EmbeddingError(
-            "Embedding generation timed out."
-        ) from exc
+        raise EmbeddingError("Embedding generation timed out.") from exc
 
     except URLError as exc:
-        raise EmbeddingError(
-            "Unable to connect to the Ollama server."
-        ) from exc
+        raise EmbeddingError("Unable to connect to the Ollama server.") from exc
 
     except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-        raise EmbeddingError(
-            "Ollama returned invalid JSON."
-        ) from exc
+        raise EmbeddingError("Ollama returned invalid JSON.") from exc
 
     if not isinstance(result, dict):
-        raise EmbeddingError(
-            "Ollama returned an invalid embedding response."
-        )
+        raise EmbeddingError("Ollama returned an invalid embedding response.")
 
     raw_embeddings = result.get("embeddings")
 
-    if (
-        not isinstance(raw_embeddings, list)
-        or len(raw_embeddings) != len(texts)
-    ):
-        raise EmbeddingError(
-            "Ollama returned an invalid number of embeddings."
-        )
+    if not isinstance(raw_embeddings, list) or len(raw_embeddings) != len(texts):
+        raise EmbeddingError("Ollama returned an invalid number of embeddings.")
 
-    embeddings = tuple(
-        validate_vector(vector)
-        for vector in raw_embeddings
-    )
+    embeddings = tuple(validate_vector(vector) for vector in raw_embeddings)
 
     dimension = len(embeddings[0])
 
     if any(len(vector) != dimension for vector in embeddings):
-        raise EmbeddingError(
-            "Embedding vector dimensions are inconsistent."
-        )
+        raise EmbeddingError("Embedding vector dimensions are inconsistent.")
 
     return embeddings
 
@@ -178,9 +137,6 @@ def embed_query(query: str) -> tuple[float, ...]:
     if not query.strip():
         raise ValueError("The search query cannot be empty.")
 
-    instructed_query = (
-        f"Instruct: {QUERY_INSTRUCTION}\n"
-        f"Query: {query.strip()}"
-    )
+    instructed_query = f"Instruct: {QUERY_INSTRUCTION}\n" f"Query: {query.strip()}"
 
     return generate_embeddings((instructed_query,))[0]

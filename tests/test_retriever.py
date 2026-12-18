@@ -93,10 +93,7 @@ def test_retrieve_selects_correct_pages(store):
 
     assert len(results) == 2
 
-    assert {
-        (result.document_id, result.chunk.page_number)
-        for result in results
-    } == {
+    assert {(result.document_id, result.chunk.page_number) for result in results} == {
         ("scanned", 2),
         ("invoice", 1),
     }
@@ -114,14 +111,9 @@ def test_retrieve_preserves_contract_pages(store):
 
     assert len(results) == 2
 
-    assert all(
-        result.document_id == "contract"
-        for result in results
-    )
+    assert all(result.document_id == "contract" for result in results)
 
-    assert {
-        result.chunk.page_number for result in results
-    } == {1, 2}
+    assert {result.chunk.page_number for result in results} == {1, 2}
 
 
 @pytest.mark.parametrize(
@@ -133,9 +125,7 @@ def test_retrieve_preserves_contract_pages(store):
     ],
 )
 def test_missing_identifier_returns_no_results(store, question):
-    with patch(
-        "backend.app.rag.retriever.embed_query"
-    ) as mock_embed:
+    with patch("backend.app.rag.retriever.embed_query") as mock_embed:
         results = retrieve(store, question)
 
     assert results == ()

@@ -27,8 +27,7 @@ def normalize_vector(
         raise ValueError("The vector cannot be empty.")
 
     if any(
-        isinstance(value, bool)
-        or not isinstance(value, (int, float))
+        isinstance(value, bool) or not isinstance(value, (int, float))
         for value in vector
     ):
         raise TypeError("The vector must contain numerical values.")
@@ -36,9 +35,7 @@ def normalize_vector(
     try:
         values = tuple(float(value) for value in vector)
     except OverflowError as exc:
-        raise ValueError(
-            "The vector contains an invalid numerical value."
-        ) from exc
+        raise ValueError("The vector contains an invalid numerical value.") from exc
 
     if not all(isfinite(value) for value in values):
         raise ValueError("The vector contains non-finite values.")
@@ -60,10 +57,7 @@ def dot_product(
     if len(a) != len(b):
         raise ValueError("Vector dimensions must match.")
 
-    return sum(
-        x * y
-        for x, y in zip(a, b, strict=True)
-    )
+    return sum(x * y for x, y in zip(a, b, strict=True))
 
 
 def cosine_similarity(
@@ -103,14 +97,10 @@ class InMemoryVectorStore:
 
         for entry in self._entries:
             if not entry.document_id.strip():
-                raise ValueError(
-                    "A document identifier is required."
-                )
+                raise ValueError("A document identifier is required.")
 
             if len(entry.embedding) != self.dimension:
-                raise ValueError(
-                    "Embedding dimensions are inconsistent."
-                )
+                raise ValueError("Embedding dimensions are inconsistent.")
 
             identifier = (
                 entry.document_id,
@@ -118,15 +108,12 @@ class InMemoryVectorStore:
             )
 
             if identifier in identifiers:
-                raise ValueError(
-                    "Duplicate document chunk detected."
-                )
+                raise ValueError("Duplicate document chunk detected.")
 
             identifiers.add(identifier)
 
         self._normalized_vectors = tuple(
-            normalize_vector(entry.embedding)
-            for entry in self._entries
+            normalize_vector(entry.embedding) for entry in self._entries
         )
 
     @property
@@ -152,22 +139,16 @@ class InMemoryVectorStore:
         """Retrieve the most similar document chunks."""
 
         if embedding_model != self.embedding_model:
-            raise ValueError(
-                "The query embedding model does not match the index."
-            )
+            raise ValueError("The query embedding model does not match the index.")
 
         if len(query_embedding) != self.dimension:
-            raise ValueError(
-                "The query embedding dimension does not match the index."
-            )
+            raise ValueError("The query embedding dimension does not match the index.")
 
         if top_k <= 0:
             raise ValueError("Top K must be greater than zero.")
 
         if min_score is not None and not -1 <= min_score <= 1:
-            raise ValueError(
-                "Minimum similarity must be between -1 and 1."
-            )
+            raise ValueError("Minimum similarity must be between -1 and 1.")
 
         normalized_query = normalize_vector(query_embedding)
 

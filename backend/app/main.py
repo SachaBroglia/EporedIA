@@ -3,6 +3,7 @@ from pydantic import BaseModel
 
 from backend.app.ai.ollama_client import generate_response
 from backend.app.documents.router import router as documents_router
+from backend.app.rag.router import router as rag_router
 from backend.app.schemas import GenerationRequest, GenerationResponse
 
 app = FastAPI(
@@ -12,6 +13,7 @@ app = FastAPI(
 )
 
 app.include_router(documents_router)
+app.include_router(rag_router)
 
 
 class HealthResponse(BaseModel):
