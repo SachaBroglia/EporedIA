@@ -102,7 +102,12 @@ Next development phase:
 
 ### Software Quality
 
-- 228 passing automated test cases.
+- 300 passing automated test cases.
+- 228 backend tests using pytest.
+- 72 frontend tests using Vitest and React Testing Library.
+- Automated component testing in Italian and English.
+- Mocked AI responses and network failure simulations.
+- Upload validation and boundary value testing.
 - Static code analysis with Ruff.
 - Consistent code formatting with Black.
 - Isolated Python development environment.
@@ -152,6 +157,9 @@ Next development phase:
 | TypeScript | Type-safe frontend development | In use |
 | Tailwind CSS | Responsive styling | In use |
 | ESLint | Frontend code analysis | In use |
+| Vitest | Frontend automated testing | In use |
+| React Testing Library | Component interaction testing | In use |
+| jsdom | Simulated browser environment | In use |
 | i18n | Internationalization | In use |
 | Docker | Deployment | Planned |
 | GitHub Actions | Continuous integration | Planned |
@@ -596,7 +604,7 @@ python -m pip install -r requirements.txt
 python -m pip install -r requirements-dev.txt
 ```
 
-### Automated Tests
+### Backend Automated Tests
 
 ```bash
 python -m pytest -v
@@ -649,6 +657,55 @@ Automated tests use mocked AI and OCR responses,
 synthetic documents and actual PDF rendering.
 
 Neither Ollama nor Uvicorn needs to be running.
+
+### Frontend Automated Tests
+
+The frontend test suite uses Vitest, React Testing Library
+and jsdom to validate user interface behavior.
+
+| Test Area | Tests |
+|---|---:|
+| Document workspace | 6 |
+| Document validation | 8 |
+| Document upload limits | 10 |
+| Document interactions | 8 |
+| Document responses | 6 |
+| AI assistant validation | 10 |
+| AI assistant responses | 12 |
+| AI assistant resilience | 12 |
+| Total | 72 |
+
+Run the frontend tests from the repository root.
+
+    cd frontend
+    npm ci
+    npm test
+
+Run tests in watch mode during development.
+
+    npm run test:watch
+
+Additional frontend quality checks.
+
+    npm run lint
+    npm exec -- tsc --noEmit
+    npm run build
+
+Frontend tests cover file selection, upload limits,
+duplicate detection, drag-and-drop interactions,
+question submission, response rendering, citations,
+temporary conversation history and error handling.
+
+AI responses and network failures are simulated.
+These tests can run without FastAPI or Ollama.
+
+### Automated Testing Summary
+
+| Layer | Tests |
+|---|---:|
+| Backend | 228 |
+| Frontend | 72 |
+| Total | 300 |
 
 ### Manual OCR Validation
 
@@ -907,7 +964,12 @@ German and Portuguese.
 
 - [ ] Authentication and data security
 - [ ] Continuous integration
-- [ ] Automated frontend integration and end-to-end testing
+- [x] Frontend automated testing infrastructure
+- [x] Frontend component and interaction testing
+- [x] Mocked API response and error handling tests
+- [x] Multilingual component validation
+- [ ] Full-stack integration testing
+- [ ] Browser end-to-end testing
 - [ ] Performance optimization
 - [ ] Real-world OCR accuracy evaluation
 - [ ] Comprehensive RAG retrieval and factual accuracy evaluation
@@ -969,7 +1031,8 @@ German and Portuguese.
 - CPU-only inference and model switching may cause high latency.
 - RAG quality has only been initially evaluated on synthetic documents.
 - The web interface currently includes the AI assistant and document analysis.
-- Automated frontend integration and end-to-end tests are pending.
+- Frontend automated tests use simulated API responses.
+- Full-stack integration and browser end-to-end tests are pending.
 - Camera acquisition depends on browser and device capabilities.
 - Authentication and production security are not implemented.
 - Native mobile and desktop applications are not yet available.

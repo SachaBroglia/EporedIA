@@ -9,6 +9,9 @@ Multilingual web interface for the EporedIA AI-powered business platform.
 - TypeScript
 - Tailwind CSS
 - ESLint
+- Vitest
+- React Testing Library
+- jsdom
 
 ## Current Features
 
@@ -42,10 +45,40 @@ The application is available at http://localhost:3000.
 The server-side environment variable EPOREDIA_BACKEND_URL
 defaults to http://127.0.0.1:8000.
 
+## Automated Testing
+
+The frontend includes 72 automated tests across eight test files.
+
+| Area | Tests |
+|---|---:|
+| Document intelligence interface | 38 |
+| AI assistant interface | 34 |
+| Total | 72 |
+
+Tests cover both Italian and English interfaces.
+
+Run all tests:
+
+    npm test
+
+Run tests in watch mode:
+
+    npm run test:watch
+
+The test suite uses mocked API responses and a simulated
+browser environment. FastAPI and Ollama are not required.
+
 ## Quality Checks
 
     npm run lint
+    npm exec -- tsc --noEmit
+    npm test
     npm run build
+
+## Development Dependencies
+
+ESLint 9 is temporarily retained for plugin compatibility.
+Migration to a supported ESLint release remains pending.
 
 ## Current Limitations
 
@@ -56,7 +89,8 @@ Initial model loading may cause request timeouts.
 Documents and indexes are temporary.
 Camera behavior depends on the device and browser.
 Canceling a request may not stop backend inference.
-Automated frontend integration tests are pending.
+Full-stack integration and browser end-to-end tests are pending.
+Automated component tests do not validate actual AI accuracy.
 Authentication and production security are not yet implemented.
 
 Do not expose development services publicly.
