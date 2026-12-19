@@ -7,6 +7,7 @@ from pathlib import Path
 
 REPORTS = {
     "Backend — Pytest": "pytest.xml",
+    "Database — PostgreSQL": "postgres.xml",
     "Frontend — Vitest": "vitest.xml",
     "Browser — Playwright": "playwright.xml",
 }
