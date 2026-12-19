@@ -1,5 +1,7 @@
 # EporedIA
 
+[![Continuous Integration](https://github.com/SachaBroglia/EporedIA/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/SachaBroglia/EporedIA/actions/workflows/ci.yml)
+
 A multilingual AI-powered platform for business operations,
 document intelligence and process automation.
 
@@ -103,6 +105,7 @@ Next development phase:
 ### Software Quality
 
 - 300 passing automated test cases.
+- Automated quality checks through GitHub Actions.
 - 228 backend tests using pytest.
 - 72 frontend tests using Vitest and React Testing Library.
 - Automated component testing in Italian and English.
@@ -162,7 +165,7 @@ Next development phase:
 | jsdom | Simulated browser environment | In use |
 | i18n | Internationalization | In use |
 | Docker | Deployment | Planned |
-| GitHub Actions | Continuous integration | Planned |
+| GitHub Actions | Continuous integration | In use |
 
 ## Project Structure
 
@@ -963,7 +966,7 @@ German and Portuguese.
 ### Phase 6 — Quality, Security and Deployment
 
 - [ ] Authentication and data security
-- [ ] Continuous integration
+- [x] Continuous integration
 - [x] Frontend automated testing infrastructure
 - [x] Frontend component and interaction testing
 - [x] Mocked API response and error handling tests
