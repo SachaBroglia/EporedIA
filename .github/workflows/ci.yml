@@ -49,7 +49,16 @@ jobs:
         run: python -m black --check backend tests
 
       - name: Run backend tests
-        run: python -m pytest -q
+        run: python -m pytest -q --junitxml="$RUNNER_TEMP/pytest.xml"
+
+      - name: Upload backend test report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-report-backend
+          path: ${{ runner.temp }}/pytest.xml
+          retention-days: 1
+          if-no-files-found: warn
 
   frontend:
     name: Next.js Frontend
@@ -83,7 +92,7 @@ jobs:
         run: npm run lint
 
       - name: Run frontend tests
-        run: npm test
+        run: npm test -- --reporter=default --reporter=junit --outputFile="$RUNNER_TEMP/vitest.xml"
 
       - name: Build production application
         run: npm run build
@@ -95,4 +104,40 @@ jobs:
         run: npm exec -- playwright install --with-deps --only-shell chromium
 
       - name: Run browser end-to-end tests
-        run: npm run test:e2e
+        run: PLAYWRIGHT_JUNIT_OUTPUT_FILE="$RUNNER_TEMP/playwright.xml" npm run test:e2e -- --reporter=list,junit
+
+      - name: Upload frontend test reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-report-frontend
+          path: |
+            ${{ runner.temp }}/vitest.xml
+            ${{ runner.temp }}/playwright.xml
+          retention-days: 1
+          if-no-files-found: warn
+
+  summary:
+    name: Unified Test Summary
+    runs-on: ubuntu-24.04
+    needs: [backend, frontend]
+    if: ${{ !cancelled() }}
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Download test reports
+        uses: actions/download-artifact@v8
+        with:
+          pattern: test-report-*
+          path: reports
+          merge-multiple: true
+
+      - name: Generate unified test summary
+        if: ${{ !cancelled() }}
+        run: |
+          python3 .github/scripts/test_summary.py reports >> "$GITHUB_STEP_SUMMARY"
