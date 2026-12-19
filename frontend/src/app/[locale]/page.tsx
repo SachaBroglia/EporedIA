@@ -27,7 +27,7 @@ export default async function OverviewPage({
     {
       title: dictionary.navigation.documents,
       description: dictionary.dashboard.documentsDescription,
-      href: null,
+      href: `/${locale}/documents`,
     },
   ];
 

@@ -13,7 +13,7 @@ web, mobile and desktop applications.
 
 ## Development Status
 
-Early development — pre-alpha.
+Functional prototype — pre-alpha.
 
 Completed development phases:
 
@@ -22,9 +22,11 @@ Completed development phases:
 - Phase 3 — Document Processing and OCR
 - Phase 4 — RAG and Document Intelligence
 
-Current development phase:
+- Phase 5 — Multilingual Web Application
 
-- Phase 5 — Multilingual Web Application (in progress)
+Next development phase:
+
+- Phase 6 — Quality, Security and Deployment
 
 ## Current Features
 
@@ -36,6 +38,10 @@ Current development phase:
 - Server-side API integration through Next.js.
 - Temporary interaction history and error handling.
 - Successful production build and TypeScript validation.
+- Multiformat document uploads, including drag and drop.
+- Camera-based document acquisition on supported mobile browsers.
+- Document question answering with RAG and source citations.
+- Expandable document excerpts and localized error messages.
 
 ### Artificial Intelligence
 
@@ -179,6 +185,19 @@ EporedIA/
 │           ├── retriever.py
 │           ├── answer_generator.py
 │           └── router.py
+├── frontend/
+│   ├── src/
+│   │   ├── app/
+│   │   │   ├── [locale]/
+│   │   │   │   ├── assistant/
+│   │   │   │   └── documents/
+│   │   │   └── api/
+│   │   ├── components/
+│   │   ├── i18n/
+│   │   └── lib/
+│   ├── package.json
+│   ├── package-lock.json
+│   └── README.md
 ├── examples/
 │   └── documents/
 ├── scripts/
@@ -379,6 +398,21 @@ python -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
 The reload option is intended for development only.
+
+### Start the Frontend
+
+With Ollama and FastAPI running, open a separate terminal:
+
+    cd frontend
+    npm ci
+    npm run dev -- --hostname 0.0.0.0 --port 3000
+
+Open http://localhost:3000 in your browser.
+Keep forwarded Codespaces ports private.
+
+On slower CPU-only environments, RAG testing may benefit from
+starting FastAPI with OLLAMA_TIMEOUT=210. The RAG frontend proxy
+has a 300-second timeout. Cold starts may still exceed these limits.
 
 ### API Documentation
 
@@ -681,6 +715,14 @@ python -m black backend tests scripts
 python -m pip check
 ```
 
+### Manual Web Application Validation
+
+- Italian and English navigation and AI generation.
+- PDF and PNG document question answering with citations.
+- Multiple-document RAG requests and insufficient-information handling.
+- Responsive layout and camera acquisition tested on a physical smartphone.
+- ESLint, TypeScript and production build checks completed.
+
 ### Testing Limitations
 
 Automated tests validate software behavior and API contracts.
@@ -856,15 +898,16 @@ German and Portuguese.
 - [x] Responsive user interface
 - [x] Italian and English localization
 - [x] Language selection
-- [ ] Document management interface
+- [x] Document management interface (temporary file selection and analysis)
 - [x] AI conversation interface (independent requests and temporary history)
-- [ ] Camera-based document acquisition
-- [ ] Image and document upload interface
+- [x] Camera-based document acquisition
+- [x] Image and document upload interface
 
 ### Phase 6 — Quality, Security and Deployment
 
 - [ ] Authentication and data security
 - [ ] Continuous integration
+- [ ] Automated frontend integration and end-to-end testing
 - [ ] Performance optimization
 - [ ] Real-world OCR accuracy evaluation
 - [ ] Comprehensive RAG retrieval and factual accuracy evaluation
@@ -925,10 +968,11 @@ German and Portuguese.
 - Validated citations do not guarantee factual accuracy.
 - CPU-only inference and model switching may cause high latency.
 - RAG quality has only been initially evaluated on synthetic documents.
-- The graphical user interface is not yet available.
-- Camera-based acquisition is not yet implemented.
+- The web interface currently includes the AI assistant and document analysis.
+- Automated frontend integration and end-to-end tests are pending.
+- Camera acquisition depends on browser and device capabilities.
 - Authentication and production security are not implemented.
-- Mobile and desktop applications are not yet available.
+- Native mobile and desktop applications are not yet available.
 
 ## Privacy and Security
 

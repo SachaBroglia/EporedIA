@@ -36,10 +36,13 @@ export default function AppShell({
       label: dictionary.navigation.assistant,
       href: `/${locale}/assistant`,
     },
+    {
+      label: dictionary.navigation.documents,
+      href: `/${locale}/documents`,
+    },
   ];
 
   const plannedModules = [
-    dictionary.navigation.documents,
     dictionary.navigation.inventory,
     dictionary.navigation.contracts,
     dictionary.navigation.settings,

@@ -17,6 +17,11 @@ Multilingual web interface for the EporedIA AI-powered business platform.
 - AI assistant connected to FastAPI and Ollama.
 - Temporary interaction history.
 - Request validation and error handling.
+- PDF, JPEG and PNG uploads.
+- Drag-and-drop file selection.
+- Camera acquisition on supported mobile devices.
+- RAG-powered question answering with source citations.
+- Expandable document excerpts.
 
 ## Development Setup
 
@@ -48,7 +53,10 @@ This application is a pre-alpha development prototype.
 Assistant requests are independent and history is temporary.
 Initial model loading may cause request timeouts.
 
-Document uploads and camera acquisition are planned.
+Documents and indexes are temporary.
+Camera behavior depends on the device and browser.
+Canceling a request may not stop backend inference.
+Automated frontend integration tests are pending.
 Authentication and production security are not yet implemented.
 
 Do not expose development services publicly.
