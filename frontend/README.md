@@ -12,6 +12,7 @@ Multilingual web interface for the EporedIA AI-powered business platform.
 - Vitest
 - React Testing Library
 - jsdom
+- Playwright
 
 ## Current Features
 
@@ -47,7 +48,7 @@ defaults to http://127.0.0.1:8000.
 
 ## Automated Testing
 
-The frontend includes 72 automated tests across eight test files.
+The frontend includes 72 component tests and 22 browser tests.
 
 | Area | Tests |
 |---|---:|
@@ -67,6 +68,20 @@ Run tests in watch mode:
 
 The test suite uses mocked API responses and a simulated
 browser environment. FastAPI and Ollama are not required.
+
+## Browser End-to-End Tests
+
+Playwright provides 22 automated browser tests covering
+navigation, localization, assistant interactions,
+document intelligence and mobile behavior.
+
+    npm exec -- playwright install --with-deps --only-shell chromium
+    npm run build
+    npm run test:e2e
+
+Tests use Chromium and mocked API responses.
+
+Both Vitest and Playwright are included in GitHub Actions.
 
 ## Quality Checks
 
@@ -89,7 +104,7 @@ Initial model loading may cause request timeouts.
 Documents and indexes are temporary.
 Camera behavior depends on the device and browser.
 Canceling a request may not stop backend inference.
-Full-stack integration and browser end-to-end tests are pending.
+Full-stack integration and cross-browser testing are pending.
 Automated component tests do not validate actual AI accuracy.
 Authentication and production security are not yet implemented.
 

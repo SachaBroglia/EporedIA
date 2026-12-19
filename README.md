@@ -104,7 +104,9 @@ Next development phase:
 
 ### Software Quality
 
-- 300 passing automated test cases.
+- 322 passing automated test cases.
+- 22 browser end-to-end tests using Playwright.
+- Automated desktop and mobile browser validation.
 - Automated quality checks through GitHub Actions.
 - 228 backend tests using pytest.
 - 72 frontend tests using Vitest and React Testing Library.
@@ -163,6 +165,7 @@ Next development phase:
 | Vitest | Frontend automated testing | In use |
 | React Testing Library | Component interaction testing | In use |
 | jsdom | Simulated browser environment | In use |
+| Playwright | Browser end-to-end testing | In use |
 | i18n | Internationalization | In use |
 | Docker | Deployment | Planned |
 | GitHub Actions | Continuous integration | In use |
@@ -702,13 +705,39 @@ temporary conversation history and error handling.
 AI responses and network failures are simulated.
 These tests can run without FastAPI or Ollama.
 
+### Browser End-to-End Tests
+
+Playwright runs browser tests against the production
+Next.js application using headless Chromium.
+
+| Test Area | Tests |
+|---|---:|
+| Multilingual navigation | 6 |
+| AI assistant | 6 |
+| Document intelligence | 6 |
+| Mobile interface | 4 |
+| Total | 22 |
+
+From the frontend directory, install Chromium and run:
+
+    npm exec -- playwright install --with-deps --only-shell chromium
+    npm run build
+    npm run test:e2e
+
+Playwright automatically starts and stops the application.
+API responses are mocked, so FastAPI and Ollama are not required.
+Mobile tests use browser emulation.
+
+Browser tests are included in GitHub Actions.
+
 ### Automated Testing Summary
 
 | Layer | Tests |
 |---|---:|
 | Backend | 228 |
-| Frontend | 72 |
-| Total | 300 |
+| Frontend components | 72 |
+| Browser end-to-end | 22 |
+| Total | 322 |
 
 ### Manual OCR Validation
 
@@ -972,7 +1001,7 @@ German and Portuguese.
 - [x] Mocked API response and error handling tests
 - [x] Multilingual component validation
 - [ ] Full-stack integration testing
-- [ ] Browser end-to-end testing
+- [x] Browser end-to-end testing with mocked API responses
 - [ ] Performance optimization
 - [ ] Real-world OCR accuracy evaluation
 - [ ] Comprehensive RAG retrieval and factual accuracy evaluation
@@ -1035,7 +1064,7 @@ German and Portuguese.
 - RAG quality has only been initially evaluated on synthetic documents.
 - The web interface currently includes the AI assistant and document analysis.
 - Frontend automated tests use simulated API responses.
-- Full-stack integration and browser end-to-end tests are pending.
+- Full-stack integration and cross-browser testing are pending.
 - Camera acquisition depends on browser and device capabilities.
 - Authentication and production security are not implemented.
 - Native mobile and desktop applications are not yet available.
