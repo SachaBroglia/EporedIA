@@ -1,6 +1,7 @@
-# Company and site database
+# Companies, sites, users and memberships
 
-Phase 6.35 introduces the first PostgreSQL migration. The existing web
+Migration `0001` creates companies and sites. Migration `0002` adds
+user profiles and independent company memberships. The existing web
 application still uses its temporary document index. No HTTP endpoint
 has been connected to these tables. Use fictional data only.
 
@@ -51,13 +52,14 @@ python -m pytest -q tests/postgres_checks.py
 ## Continuous integration
 
 The PostgreSQL Database job runs the same helper on a separate Ubuntu
-runner with PostgreSQL 16. It checks the migration and sends the 12
+runner with PostgreSQL 16. It checks the migration and sends the 35
 integration test results to the unified summary as `postgres.xml`.
 Run this suite explicitly. The default pytest command covers the 228
 backend cases separately.
 
 Do not downgrade a database whose contents you need to keep.
-The initial downgrade drops both tables.
+Downgrading to `0001` drops users and memberships. Downgrading to
+`base` also drops sites and companies.
 
 ## Invariants
 
@@ -68,5 +70,29 @@ The initial downgrade drops both tables.
 - Companies with sites cannot be deleted. Prefer deactivation for
   ordinary operations. Active status alone does not enforce access.
 - Future site-owned records should reference the company and site pair.
-  Add fiscal profiles, memberships, a restricted runtime role and row
+  Add fiscal profiles, roles, a restricted runtime role and row
   security before exposing business data. See decision 0002.
+
+## Phase 6.36 — User profiles and company memberships
+
+Each profile has a display name, an active flag and a preferred interface
+language (`it` by default, or `en`). The issuer and subject together identify
+a single profile. They are case-sensitive and cannot be reassigned by
+updating a profile. No passwords or login tokens are stored. A future
+sign-in service must verify the issuer and subject before using them.
+
+The primary key of `memberships` is the pair `(company_id, user_id)`.
+Changing either key is prohibited. A new membership defaults to `pending`.
+Only `active` counts as eligible. Suspending Marta at company A leaves
+her membership at company B unchanged. Disabling Marta globally blocks
+both lookups. Deactivate accounts instead of deleting linked records.
+
+The internal function `active_membership_revision` returns a UUID only
+when the user, company and membership are all active. Otherwise it returns
+`None`. Every membership update rotates its revision, including suspension
+and reactivation. The revision is a change marker, never a credential.
+
+This lookup establishes membership only. Before enabling real accounts,
+implement authentication, action and site permissions, row isolation
+and session revocation. When disabling a user or company, invalidate
+sessions separately so reactivation cannot restore old sessions.

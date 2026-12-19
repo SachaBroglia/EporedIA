@@ -104,12 +104,12 @@ Next development phase:
 
 ### Software Quality
 
-- 334 passing automated test cases.
+- 357 passing automated test cases.
 - 22 browser end-to-end tests using Playwright.
 - Automated desktop and mobile browser validation.
 - Automated quality checks through GitHub Actions.
 - 228 backend tests using pytest.
-- 12 [PostgreSQL integration tests](docs/database.md) for companies and sites.
+- 35 [PostgreSQL integration tests](docs/database.md) for companies, sites, users and memberships.
 - 72 frontend tests using Vitest and React Testing Library.
 - Automated component testing in Italian and English.
 - Mocked AI responses and network failure simulations.
@@ -736,10 +736,10 @@ Browser tests are included in GitHub Actions.
 | Layer | Tests |
 |---|---:|
 | Backend | 228 |
-| PostgreSQL | 12 |
+| PostgreSQL | 35 |
 | Frontend components | 72 |
 | Browser end-to-end | 22 |
-| Total | 334 |
+| Total | 357 |
 
 ### Manual OCR Validation
 
