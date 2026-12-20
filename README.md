@@ -1007,6 +1007,8 @@ German and Portuguese.
 - [x] Isolated authentication endpoints, secure cookies and CSRF protection
 - [x] Bounded authentication rate limiting and automatic expired-session cleanup
 - [x] Multilingual account interface and frontend authentication proxy
+- [x] Disposable Keycloak integration environment
+- [x] Full-stack authentication validation with HTTPS, PostgreSQL and Chromium
 - [x] Restricted database runtime role and transaction-scoped tenant context
 - [x] Continuous integration
 - [x] Frontend automated testing infrastructure
@@ -1077,9 +1079,10 @@ German and Portuguese.
 - RAG quality has only been initially evaluated on synthetic documents.
 - The web interface currently includes the AI assistant and document analysis.
 - Frontend automated tests use simulated API responses.
-- Full-stack integration and cross-browser testing are pending.
+- Full-stack authentication testing has passed with Keycloak and Chromium.
+- Broader full-stack and cross-browser testing remains pending.
 - Camera acquisition depends on browser and device capabilities.
-- Live identity provider integration, full browser authentication validation and production security are pending.
+- Persistent identity provider deployment and production security remain pending.
 - Native mobile and desktop applications are not yet available.
 
 ## Privacy and Security

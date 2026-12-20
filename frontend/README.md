@@ -33,6 +33,8 @@ Multilingual web interface for the EporedIA AI-powered business platform.
 - Server-side authentication proxy.
 - Session verification and logout controls.
 - [Authentication configuration](../docs/frontend-authentication.md).
+- [Keycloak integration lab](../docs/keycloak-lab.md).
+- Validated login, session persistence, logout and rejection of unregistered identities.
 
 ## Development Setup
 
@@ -113,9 +115,10 @@ Initial model loading may cause request timeouts.
 Documents and indexes are temporary.
 Camera behavior depends on the device and browser.
 Canceling a request may not stop backend inference.
-Full-stack integration and cross-browser testing are pending.
+Full-stack authentication testing has passed with Keycloak and Chromium.
+Broader full-stack and cross-browser testing remains pending.
 Automated component tests do not validate actual AI accuracy.
 The account interface and authentication proxy are implemented.
-Live identity provider integration and production security are pending.
+Persistent provider deployment and production security remain pending.
 
 Do not expose development services publicly.
