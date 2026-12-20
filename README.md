@@ -636,8 +636,10 @@ python -m pytest -v
 | OIDC identity verification | 61 |
 | Authentication session management | 14 |
 | OIDC provider integration | 70 |
-| Authentication HTTP and cookie security | 58 |
-| Total | 431 |
+| Authentication HTTP and cookie security | 64 |
+| Authentication admission control | 14 |
+| Authentication maintenance | 6 |
+| Total | 457 |
 
 Tests cover:
 
@@ -1001,6 +1003,7 @@ German and Portuguese.
 - [x] Persistent single-use login attempts and revocable server-side sessions
 - [x] OIDC authorization code flow and secure provider integration
 - [x] Isolated authentication endpoints, secure cookies and CSRF protection
+- [x] Bounded authentication rate limiting and automatic expired-session cleanup
 - [x] Restricted database runtime role and transaction-scoped tenant context
 - [x] Continuous integration
 - [x] Frontend automated testing infrastructure

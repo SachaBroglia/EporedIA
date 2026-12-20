@@ -7,6 +7,7 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 
+from backend.app.auth.admission import AuthAdmission, AuthOperation, OperationLimit
 from backend.app.auth.http import (
     LOGIN_COOKIE,
     SESSION_COOKIE,
@@ -458,3 +459,98 @@ def test_unexpected_callback_error_has_clean_redirect_and_no_secret_log(
     assert_secure_cookie(cookie_header(response, LOGIN_COOKIE), 0)
     assert "actual-code-should-not-be-logged" not in caplog.text
     assert_private_response(response)
+
+
+@pytest.fixture
+def limited_client(config, service):
+    limits = {op: OperationLimit(1, 1.0, 1) for op in AuthOperation}
+    with TestClient(
+        create_auth_http_app(
+            config, service, admission=AuthAdmission(limits, clock=lambda: 0.0)
+        ),
+        base_url=ORIGIN,
+        follow_redirects=False,
+    ) as client:
+        yield client
+
+
+def test_login_rate_limit_does_not_replace_binding(limited_client, service):
+    assert begin(limited_client).status_code == 303
+    response = begin(limited_client)
+    assert response.status_code == 429
+    assert response.headers["retry-after"] == "1"
+    assert "set-cookie" not in response.headers
+    assert service.calls == [("start",)]
+    assert_private_response(response)
+
+
+def test_forbidden_origin_does_not_consume_login_budget(limited_client):
+    assert (
+        limited_client.post(
+            "/auth/login", headers={"Origin": "https://foreign.invalid"}
+        ).status_code
+        == 403
+    )
+    assert begin(limited_client).status_code == 303
+
+
+def test_callback_rate_limit_has_clean_redirect_and_preserves_session(
+    limited_client, service
+):
+    begin(limited_client)
+    assert successful_callback(limited_client).status_code == 303
+    response = limited_client.get(
+        "/auth/callback?code=demo&state=state",
+        headers={
+            "Cookie": f"{LOGIN_COOKIE}={service.binding}; {SESSION_COOKIE}={service.token}"
+        },
+    )
+    assert response.status_code == 303
+    assert response.headers["location"] == ORIGIN + "/auth/throttled"
+    assert response.headers["retry-after"] == "1"
+    assert_secure_cookie(cookie_header(response, LOGIN_COOKIE), 0)
+    assert SESSION_COOKIE not in response.cookies
+    assert service.token in service.sessions
+    assert sum(call[0] == "complete" for call in service.calls) == 1
+    assert_private_response(response)
+    assert limited_client.get("/auth/throttled").status_code == 429
+
+
+def test_session_rate_limit_does_not_block_logout(limited_client, service):
+    begin(limited_client)
+    successful_callback(limited_client)
+    assert limited_client.get("/auth/session").status_code == 200
+    response = limited_client.get("/auth/session")
+    assert response.status_code == 429
+    assert "set-cookie" not in response.headers
+    assert sum(call[0] == "identify" for call in service.calls) == 1
+    assert (
+        limited_client.post("/auth/logout", headers={"Origin": ORIGIN}).status_code
+        == 204
+    )
+    assert service.token not in service.sessions
+
+
+def test_logout_rate_limit_preserves_second_session(limited_client, service):
+    first, second = new_secret(), new_secret()
+    service.sessions.update({first: service.user_id, second: service.user_id})
+
+    def logout(token):
+        return limited_client.post(
+            "/auth/logout",
+            headers={"Origin": ORIGIN, "Cookie": f"{SESSION_COOKIE}={token}"},
+        )
+
+    assert logout(first).status_code == 204
+    response = logout(second)
+    assert response.status_code == 429
+    assert "set-cookie" not in response.headers
+    assert service.calls == [("revoke", first)]
+    assert second in service.sessions
+
+
+def test_absent_session_does_not_consume_budget(limited_client, service):
+    assert limited_client.get("/auth/session").status_code == 401
+    begin(limited_client)
+    successful_callback(limited_client)
+    assert limited_client.get("/auth/session").status_code == 200

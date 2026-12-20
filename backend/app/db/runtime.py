@@ -29,6 +29,7 @@ AUTH_FUNCTIONS = (
     "auth_issue_session(bytea, text, text)",
     "auth_touch_session(bytea)",
     "auth_revoke_session(bytea)",
+    "auth_purge_expired()",
 )
 
 

@@ -8,6 +8,7 @@ from uuid import UUID
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 
+from backend.app.auth.admission import AuthAdmission, AuthOperation, RateLimited
 from backend.app.auth.provider import MAX_QUERY_LENGTH, LoginError, ProviderConfig
 from backend.app.auth.sessions import LoginStart, SessionCredential, secret_digest
 
@@ -96,6 +97,14 @@ def _unavailable() -> JSONResponse:
     return JSONResponse({"error": "Authentication unavailable."}, status_code=503)
 
 
+def _throttled(retry_after: int) -> JSONResponse:
+    return JSONResponse(
+        {"error": "Too many authentication requests."},
+        status_code=429,
+        headers={"Retry-After": str(retry_after)},
+    )
+
+
 def _bad_request() -> JSONResponse:
     return JSONResponse({"error": "Invalid authentication request."}, status_code=400)
 
@@ -105,7 +114,11 @@ def _unauthenticated() -> JSONResponse:
 
 
 def create_auth_http_app(
-    config: ProviderConfig, service: AuthService, *, lifespan=None
+    config: ProviderConfig,
+    service: AuthService,
+    *,
+    lifespan=None,
+    admission: AuthAdmission | None = None,
 ) -> FastAPI:
     """Only auth routes; no business or AI routes are included in this app.
 
@@ -116,6 +129,8 @@ def create_auth_http_app(
     success_target = public_auth_base + "/session"
     failure_target = public_auth_base + "/failed"
     unavailable_target = public_auth_base + "/unavailable"
+    throttled_target = public_auth_base + "/throttled"
+    limiter = AuthAdmission() if admission is None else admission
     app = FastAPI(
         title="EporedIA Authentication",
         docs_url=None,
@@ -129,6 +144,15 @@ def create_auth_http_app(
     async def authentication_headers(request: Request, call_next):
         try:
             response = await call_next(request)
+        except RateLimited as exc:
+            if request.method == "GET" and request.scope["path"] == "/auth/callback":
+                # Never leave a rejected callback code in a rendered error
+                # page. The next attempt must use a fresh browser binding.
+                response = RedirectResponse(throttled_target, status_code=303)
+                _clear_cookie(response, LOGIN_COOKIE)
+                response.headers["Retry-After"] = str(exc.retry_after)
+            else:
+                response = _throttled(exc.retry_after)
         except Exception:  # noqa: BLE001 - final HTTP error boundary
             # The auth surface must not emit exception details or request
             # secrets. Retain only a generic operational event.
@@ -168,7 +192,8 @@ def create_auth_http_app(
             # Even a new login must not accept ambiguous credential cookies.
             _read_cookie(request, LOGIN_COOKIE)
             _read_cookie(request, SESSION_COOKIE)
-            started = service.start()
+            with limiter.reserve(AuthOperation.LOGIN):
+                started = service.start()
             base, separator, query = started.authorization_url.partition("?")
             if (
                 base != config.authorization_endpoint
@@ -198,36 +223,40 @@ def create_auth_http_app(
             return callback_failed()
         if binding is None:
             return callback_failed()
-        try:
-            credential = service.complete(raw_query, binding)
-        except LoginError:
-            return callback_failed()
-        except AuthUnavailable:
-            return callback_unavailable()
+        with limiter.reserve(AuthOperation.CALLBACK):
+            try:
+                credential = service.complete(raw_query, binding)
+            except LoginError:
+                return callback_failed()
+            except AuthUnavailable:
+                return callback_unavailable()
 
-        try:
-            if secret_digest(credential.token) is None or credential.token == previous:
-                raise AuthUnavailable("Authentication unavailable.")
-            # A successful re-login rotates the browser credential. Do not
-            # deliver the new token if invalidating the old one fails.
-            if previous is not None:
-                service.revoke(previous)
-            response = RedirectResponse(success_target, status_code=303)
-            _clear_cookie(response, LOGIN_COOKIE)
-            _set_cookie(response, SESSION_COOKIE, credential.token, SESSION_MAX_AGE)
-        except AuthUnavailable:
-            # No new browser token is delivered. Best-effort revoke an
-            # undisclosed valid new token; absolute/idle expiry is the fallback.
-            if (
-                secret_digest(credential.token) is not None
-                and credential.token != previous
-            ):
-                try:
-                    service.revoke(credential.token)
-                except AuthUnavailable:
-                    pass
-            return callback_unavailable()
-        return response
+            try:
+                if (
+                    secret_digest(credential.token) is None
+                    or credential.token == previous
+                ):
+                    raise AuthUnavailable("Authentication unavailable.")
+                # A successful re-login rotates the browser credential. Do not
+                # deliver the new token if invalidating the old one fails.
+                if previous is not None:
+                    service.revoke(previous)
+                response = RedirectResponse(success_target, status_code=303)
+                _clear_cookie(response, LOGIN_COOKIE)
+                _set_cookie(response, SESSION_COOKIE, credential.token, SESSION_MAX_AGE)
+            except AuthUnavailable:
+                # No new browser token is delivered. Best-effort revoke an
+                # undisclosed valid new token; absolute/idle expiry is the fallback.
+                if (
+                    secret_digest(credential.token) is not None
+                    and credential.token != previous
+                ):
+                    try:
+                        service.revoke(credential.token)
+                    except AuthUnavailable:
+                        pass
+                return callback_unavailable()
+            return response
 
     @app.get("/auth/session")
     def identity(request: Request):
@@ -242,7 +271,8 @@ def create_auth_http_app(
         if token is None:
             return _unauthenticated()
         try:
-            user_id = service.identify(token)
+            with limiter.reserve(AuthOperation.SESSION):
+                user_id = service.identify(token)
         except AuthUnavailable:
             return _unavailable()
         if user_id is None:
@@ -260,7 +290,8 @@ def create_auth_http_app(
         try:
             token = _read_cookie(request, SESSION_COOKIE)
             if token is not None:
-                service.revoke(token)
+                with limiter.reserve(AuthOperation.LOGOUT):
+                    service.revoke(token)
         except InvalidCookie:
             return _bad_request()
         except AuthUnavailable:
@@ -281,5 +312,9 @@ def create_auth_http_app(
     @app.get("/auth/unavailable")
     def unavailable():
         return _unavailable()
+
+    @app.get("/auth/throttled")
+    def throttled():
+        return _throttled(2)
 
     return app

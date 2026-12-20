@@ -28,6 +28,7 @@ from backend.app.auth.oidc import VerifiedIdentity
 from backend.app.auth.provider import LoginError, ProviderConfig, ProviderError
 from backend.app.auth.sessions import LoginStart, new_secret, secret_digest
 from backend.app.auth_app import create_auth_app
+from backend.app.db.auth_maintenance import PurgeCounts, purge_authentication
 from backend.app.db.authorization import authorized_action_revision
 from backend.app.db.connection import database_url
 from backend.app.db.identities import resolve_verified_user
@@ -2106,3 +2107,184 @@ def test_auth_factory_refuses_missing_procedure_grant(
         TestClient(create_auth_app()),
     ):
         pytest.fail("Authentication app accepted an incomplete runtime grant.")
+
+
+def expire_login_attempt(conn, digest):
+    conn.execute(
+        sa.update(LoginAttempt)
+        .where(LoginAttempt.state_hash == digest)
+        .values(
+            created_at=sa.func.now() - timedelta(minutes=6),
+            expires_at=sa.func.now() - timedelta(minutes=1),
+        )
+    )
+
+
+def test_auth_purge_empty_database(isolated_runtime):
+    assert purge_authentication(isolated_runtime.runtime) == PurgeCounts(0, 0)
+
+
+def test_auth_purge_preserves_fresh_login_and_removes_expired(isolated_runtime):
+    env = isolated_runtime
+    expired = begin_login(env.runtime)
+    fresh = begin_login(env.runtime)
+    with env.owner.begin() as conn:
+        expire_login_attempt(conn, secret_digest(expired.challenge.state))
+    assert purge_authentication(env.runtime) == PurgeCounts(1, 0)
+    with Session(env.owner) as s:
+        assert s.scalars(sa.select(LoginAttempt.state_hash)).all() == [
+            secret_digest(fresh.challenge.state)
+        ]
+    assert (
+        consume_login(
+            env.runtime,
+            state=fresh.challenge.state,
+            browser_binding=fresh.browser_binding,
+        )
+        == fresh.challenge
+    )
+
+
+@pytest.mark.parametrize(
+    "terminal", ["revoked", "idle", "absolute", "revision", "disabled"]
+)
+def test_auth_purge_only_terminal_session(isolated_runtime, terminal):
+    env = isolated_runtime
+    token = login_as_marta(env)
+    fresh = issue_session(
+        env.runtime, VerifiedIdentity("https://demo.invalid", "Luca", None)
+    )
+    assert fresh is not None
+    if terminal == "revoked":
+        assert revoke_session(env.runtime, token)
+    else:
+        with env.owner.begin() as conn:
+            now = conn.scalar(sa.func.now())
+            target = sa.update(AuthSession).where(
+                AuthSession.token_hash == secret_digest(token)
+            )
+            user = sa.update(User).where(User.id == env.ids.marta)
+            if terminal == "idle":
+                conn.execute(
+                    target.values(
+                        created_at=now - timedelta(hours=1),
+                        last_seen_at=now - timedelta(minutes=31),
+                        expires_at=now + timedelta(hours=7),
+                    )
+                )
+            elif terminal == "absolute":
+                conn.execute(
+                    target.values(
+                        created_at=now - timedelta(hours=9),
+                        last_seen_at=now - timedelta(minutes=2),
+                        expires_at=now - timedelta(minutes=1),
+                    )
+                )
+            elif terminal == "revision":
+                conn.execute(user.values(auth_revision=uuid4()))
+            elif terminal == "disabled":
+                conn.execute(user.values(active=False))
+    assert purge_authentication(env.runtime) == PurgeCounts(0, 1)
+    with Session(env.owner) as s:
+        assert s.scalars(sa.select(AuthSession.token_hash)).all() == [
+            secret_digest(fresh.token)
+        ]
+    assert authenticate_session(env.runtime, token) is None
+    assert authenticate_session(env.runtime, fresh.token) == env.ids.luca
+
+
+def test_auth_purge_batch_size_is_bounded(isolated_runtime):
+    env = isolated_runtime
+    fresh_attempt = begin_login(env.runtime)
+    fresh_session = login_as_marta(env)
+    with env.owner.begin() as conn:
+        now = conn.scalar(sa.func.now())
+        revision = conn.scalar(
+            sa.select(User.auth_revision).where(User.id == env.ids.marta)
+        )
+        conn.execute(
+            sa.insert(LoginAttempt.__table__),
+            [
+                {
+                    "state_hash": sha256(f"attempt-{i}".encode()).digest(),
+                    "browser_hash": sha256(f"browser-{i}".encode()).digest(),
+                    "nonce": "a" * 43,
+                    "code_verifier": "b" * 43,
+                    "created_at": now - timedelta(minutes=6),
+                    "expires_at": now - timedelta(minutes=1),
+                }
+                for i in range(205)
+            ],
+        )
+        conn.execute(
+            sa.insert(AuthSession.__table__),
+            [
+                {
+                    "token_hash": sha256(f"session-{i}".encode()).digest(),
+                    "user_id": env.ids.marta,
+                    "user_revision": revision,
+                    "created_at": now - timedelta(hours=9),
+                    "last_seen_at": now - timedelta(minutes=2),
+                    "expires_at": now - timedelta(minutes=1),
+                }
+                for i in range(205)
+            ],
+        )
+    assert purge_authentication(env.runtime) == PurgeCounts(200, 200)
+    assert purge_authentication(env.runtime) == PurgeCounts(5, 5)
+    assert purge_authentication(env.runtime) == PurgeCounts(0, 0)
+    assert authenticate_session(env.runtime, fresh_session) == env.ids.marta
+    assert (
+        consume_login(
+            env.runtime,
+            state=fresh_attempt.challenge.state,
+            browser_binding=fresh_attempt.browser_binding,
+        )
+        == fresh_attempt.challenge
+    )
+
+
+def test_auth_purge_skips_locked_rows(isolated_runtime):
+    env = isolated_runtime
+    pending = begin_login(env.runtime)
+    digest = secret_digest(pending.challenge.state)
+    token = login_as_marta(env)
+    assert revoke_session(env.runtime, token)
+    with env.owner.begin() as conn:
+        expire_login_attempt(conn, digest)
+    with env.owner.begin() as conn:
+        conn.execute(
+            sa.select(LoginAttempt.state_hash)
+            .where(LoginAttempt.state_hash == digest)
+            .with_for_update()
+        ).one()
+        conn.execute(
+            sa.select(AuthSession.token_hash)
+            .where(AuthSession.token_hash == secret_digest(token))
+            .with_for_update()
+        ).one()
+        assert purge_authentication(env.runtime) == PurgeCounts(0, 0)
+    assert purge_authentication(env.runtime) == PurgeCounts(1, 1)
+
+
+def test_auth_purge_rejects_owner(isolated_runtime):
+    with pytest.raises(RuntimeError, match="Unsafe|row security|read only"):
+        purge_authentication(isolated_runtime.owner)
+
+
+def test_auth_factory_runs_initial_cleanup(
+    isolated_runtime, auth_http_config, monkeypatch
+):
+    env = isolated_runtime
+    pending = begin_login(env.runtime)
+    token = login_as_marta(env)
+    assert revoke_session(env.runtime, token)
+    with env.owner.begin() as conn:
+        expire_login_attempt(conn, secret_digest(pending.challenge.state))
+    configure_auth_http(monkeypatch, env, auth_http_config)
+    with (
+        TestClient(create_auth_app(), base_url="https://app.demo.invalid"),
+        Session(env.owner) as s,
+    ):
+        assert s.scalar(sa.select(sa.func.count()).select_from(LoginAttempt)) == 0
+        assert s.scalar(sa.select(sa.func.count()).select_from(AuthSession)) == 0

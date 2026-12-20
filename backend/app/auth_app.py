@@ -1,5 +1,6 @@
 """Opt-in authentication-only ASGI factory. Existing demo app stays separate."""
 
+import asyncio
 from contextlib import asynccontextmanager
 from uuid import UUID
 
@@ -9,8 +10,10 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from backend.app.auth.http import AuthUnavailable, create_auth_http_app
+from backend.app.auth.maintenance import run_cleanup_loop
 from backend.app.auth.provider import ProviderConfig, load_provider_config
 from backend.app.auth.sessions import LoginStart, SessionCredential
+from backend.app.db.auth_maintenance import purge_authentication
 from backend.app.db.login import complete_login, start_login
 from backend.app.db.runtime import AUTH_FUNCTIONS, runtime_engine, verify_runtime
 from backend.app.db.sessions import authenticate_session, revoke_session
@@ -63,6 +66,8 @@ def create_auth_app():
 
     @asynccontextmanager
     async def lifespan(_app):
+        stop = asyncio.Event()
+        maintenance = None
         try:
             # Refuse unsafe credentials or schema before accepting requests.
             try:
@@ -79,13 +84,23 @@ def create_auth_app():
                             raise RuntimeError(
                                 "Missing authentication procedure privilege."
                             )
+                # Clean a first bounded batch before accepting requests.
+                purge_authentication(engine)
             except (SQLAlchemyError, RuntimeError):
                 raise RuntimeError(
                     "Authentication runtime database failed startup validation."
                 ) from None
+            maintenance = asyncio.create_task(
+                run_cleanup_loop(lambda: purge_authentication(engine), stop)
+            )
             yield
         finally:
-            engine.dispose()
+            stop.set()
+            try:
+                if maintenance is not None:
+                    await maintenance
+            finally:
+                engine.dispose()
 
     try:
         return create_auth_http_app(

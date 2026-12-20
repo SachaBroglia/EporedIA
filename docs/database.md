@@ -251,5 +251,23 @@ The opt-in authentication-only HTTP service now calls these functions
 through the dedicated runtime; it includes startup privilege checks.
 Existing AI, document and business routes are not protected by this service.
 Before deployment, complete real provider and HTTPS proxy integration,
-browser validation, resource authorization, expiration cleanup, rate
-limits, secret-handling and audit controls.
+browser validation, resource authorization, ingress rate limits,
+secret-handling and audit controls.
+
+
+## Phase 6.39E — Authentication cleanup
+
+Migration `0007` adds `auth_purge_expired()`, a private, bounded
+maintenance procedure. Run migrations and the existing runtime grant
+provisioning again before starting the authentication-only service.
+The runtime's explicit function allowlist includes the new signature;
+direct credential-table access remains forbidden. The development
+database script performs these steps and tests the actual PostgreSQL
+procedure using separate owner and restricted runtime connections.
+
+The procedure uses database time, skips locked rows and removes at most
+200 expired attempts and 200 terminal sessions per committed invocation.
+The application runs a startup batch and periodic non-overlapping batches.
+See [authentication foundation](authentication.md) for admission bounds,
+cleanup semantics and remaining deployment controls. This cleanup is not
+a document archive policy, an audit trail or a guarantee of secure erasure.

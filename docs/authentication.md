@@ -1,4 +1,4 @@
-# Authentication foundation — Phase 6.39A–D
+# Authentication foundation — Phase 6.39A–E
 
 This step implements offline, server-side verification of OpenID Connect
 ID tokens, exact identity resolution, single-use login attempts and
@@ -141,8 +141,8 @@ sensitive writes will need transaction-specific revocation and concurrency
 rules. Provider-side suspension/logout propagation is not implemented.
 
 Expired and revoked rows are denied immediately, even when they remain
-stored. Before enabling login routes, implement bounded scheduled deletion
-of expired attempts and terminal sessions, plus rate limiting. Keep
+stored. Phase 6.39E implements bounded scheduled cleanup and per-process
+admission limits. Keep
 authentication data, database credentials and backups private and encrypted
 according to the deployment model. The raw nonce/verifier are not encrypted
 by this migration; no credentials should ever be logged. Limit pending
@@ -239,6 +239,7 @@ API. It exposes only these endpoints:
 | POST | /auth/logout | Revoke application session, clear cookies, 204 |
 | GET | /auth/failed | Generic 401 login failure |
 | GET | /auth/unavailable | Generic 503 service failure |
+| GET | /auth/throttled | Generic 429 retry indication (Phase 6.39E) |
 
 The service refuses to start without complete OIDC settings, a distinct
 restricted runtime database credential and a verified current schema/role.
@@ -267,7 +268,7 @@ The registered public redirect URI must have either /auth/callback or
 /api/auth/callback as its path. The latter is reserved for a future
 same-origin frontend proxy that rewrites /api/auth/* to the internal
 /auth/* routes. The service derives the allowed browser origin and fixed
-post-callback /session, /failed and /unavailable destinations from this
+post-callback /session, /failed, /unavailable and /throttled destinations from this
 operator-configured URI, not Host, Forwarded or user-supplied return URLs.
 The successful callback currently lands on the session status endpoint;
 a fixed localized frontend landing page will be connected later.
@@ -309,12 +310,60 @@ reverse proxy and telemetry pipeline must still avoid logging callback
 queries or Cookie/Set-Cookie/Authorization headers, terminate trusted TLS,
 enforce request size/deadline limits, restrict egress, and preserve the
 original Origin and cookie headers while preventing public access to the
-private service. Rate limiting, expiration cleanup, provider-side logout
-and audit are prerequisites for exposing login to untrusted users.
+private service. Ingress rate limiting, provider-side logout and audit
+remain prerequisites for exposing login to untrusted users.
 Real-provider browser cookie semantics, proxy behavior and interactive
 login have not yet been validated. Tests exercise HTTP contracts with a
 synthetic service, plus real PostgreSQL and locally signed provider
 responses through the opt-in factory.
+
+## Phase 6.39E — Bounded authentication maintenance and admission
+
+Migration 0007 adds the no-argument, schema-bound and search-path-pinned
+SECURITY DEFINER function `auth_purge_expired()`. It returns only deletion
+counts. The runtime can execute it but cannot directly read or write the
+private credential tables. Each invocation deletes at most 200 expired
+login attempts and 200 terminal sessions (revoked, absolute or idle
+expired, inactive identity, or stale authentication revision). It skips
+locked rows, preserving concurrent operations; subsequent batches retry.
+Valid attempts and sessions are not removed. The 30-minute idle limit
+matches the existing session authentication procedure.
+
+The authentication-only service runs one batch at startup and another
+every 60 seconds. A single background task waits between batches, logs
+only a generic warning on failure and is awaited on graceful shutdown.
+Database execution and lock timeouts of five seconds and one second
+apply within the cleanup transaction. They do not bound connection
+establishment, pool checkout or the entire HTTP request. Re-run runtime
+privilege provisioning after migration so the new procedure is granted.
+Deletion is not secure erasure of database pages, WAL or historical
+backups. Backup retention, audit evidence and lifecycle controls remain
+separate deployment requirements.
+
+The fixed per-process admission policy uses independent, thread-safe
+token buckets and in-flight work caps:
+
+| Operation | Burst | Refill per second | Max admitted concurrent calls |
+| --- | ---: | ---: | ---: |
+| Login | 20 | 0.5 | 4 |
+| Callback | 20 | 0.5 | 4 |
+| Session | 60 | 5 | 6 |
+| Logout | 20 | 1 | 4 |
+
+Requests exceeding a budget receive a generic 429 with Retry-After.
+A rejected callback instead redirects to the fixed, clean /auth/throttled
+destination and clears the login binding, preserving any existing session.
+A new login is required after that rejection. Rejected normal operations
+do not modify cookies or call the underlying service. Invalid requests
+rejected before expensive work need not consume an operation budget.
+
+These are initial development defaults, not measured production capacity
+or per-user limits. Multiple workers have independent budgets; one caller
+can exhaust a shared operation budget. A trusted ingress must enforce
+request-size/concurrency/deadline limits and appropriate per-client and
+distributed rate limits, without trusting arbitrary forwarded addresses.
+The application limits supplement, not replace, such controls. Test
+real-provider compatibility, capacity and availability before deployment.
 
 ## Next steps before enabling access
 
@@ -323,8 +372,8 @@ responses through the opt-in factory.
   Verify provider metadata, credentials, certificate trust and key rotation.
 - Configure a trusted HTTPS same-origin proxy and connect the isolated
   auth routes to the frontend, then exercise the real provider and cookies.
-- Add bounded expiry cleanup, rate limits, provider-side revocation/logout,
-  recovery and audit. Rotate session identifiers at future privilege/context
+- Add ingress per-client/distributed admission controls, provider-side
+  revocation/logout, recovery and audit. Rotate session identifiers at future privilege/context
   transitions. Validate full-stack CSRF protections and HTTP deadlines.
 - Connect every authenticated request to live session validation and
   separately scoped membership revision checks. Do not log raw credentials
@@ -341,7 +390,7 @@ Install the pinned dependencies from requirements.txt and
 requirements-dev.txt. Run:
 
 ```bash
-python -m pytest -q tests/test_oidc.py tests/test_auth_sessions.py tests/test_oidc_provider.py tests/test_auth_http.py
+python -m pytest -q tests/test_oidc.py tests/test_auth_sessions.py tests/test_oidc_provider.py tests/test_auth_http.py tests/test_auth_admission.py tests/test_auth_maintenance.py
 bash scripts/dev_database.sh
 ```
 
