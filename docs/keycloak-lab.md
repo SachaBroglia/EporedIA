@@ -68,3 +68,23 @@ References
 - https://www.keycloak.org/server/importExport
 - https://www.keycloak.org/server/enabletls
 - https://www.keycloak.org/server/hostname
+
+## Protected company workflow (Phase 6.39H3)
+
+The full lab now starts a second private FastAPI listener on port 18002
+and seeds two fictional companies in the disposable test schema. The
+enrolled user has active memberships in both companies, with company-wide
+assistant and document grants only in Alfa Demo.
+
+The browser checks anonymous API rejection, explicit company selection,
+a successful protected assistant response, removal of old answers on
+company switch, refusal in Beta Demo, rejection of stale contexts even
+after returning to Alfa, authorized document input validation, and
+rejection following logout. Both supported interface languages are tested.
+
+The assistant uses a deterministic synthetic model substitute in this lab.
+The document test supplies an intentionally invalid PDF to exercise
+authorized input validation. These checks cover the actual authentication,
+proxy and authorization path. They do not measure actual model accuracy,
+successful document retrieval or production deployment readiness.
+The lab continues to remove its temporary provider and database schema.

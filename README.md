@@ -1013,6 +1013,7 @@ German and Portuguese.
 - [x] Full-stack authentication validation with HTTPS, PostgreSQL and Chromium
 - [x] Session-bound company selection and protected business API listener
 - [x] Frontend company selection and protected business API integration
+- [x] Full-stack protected company workflow validation with Keycloak and Chromium
 - [x] Restricted database runtime role and transaction-scoped tenant context
 - [x] Continuous integration
 - [x] Frontend automated testing infrastructure
@@ -1114,7 +1115,7 @@ System instructions and structured response validation
 reduce some risks, but do not provide comprehensive
 protection against prompt injection or malicious documents.
 
-A protected business API listener is implemented. Protected browser flow validation and persistent document access controls remain pending.
+A protected business API listener is implemented. The protected browser flow has been validated. Persistent document access controls remain pending.
 
 The API must not be exposed publicly until appropriate
 authentication, resource limits and production security

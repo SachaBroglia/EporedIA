@@ -1,5 +1,5 @@
 // Disposable browser test for a production build of the actual Next.js frontend.
-// Only the two Account pages, static assets and the four auth routes are served.
+// Allow only the explicitly tested pages, API operations and static assets.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:https";
@@ -14,6 +14,8 @@ const provider = "https://127.0.0.1:18443";
 const routes = new Set([
   "/it/account", "/en/account", "/api/auth/login", "/api/auth/callback",
   "/api/auth/session", "/api/auth/logout", "/favicon.ico",
+  "/it/assistant", "/en/assistant", "/it/documents", "/en/documents",
+  "/api/business/companies", "/api/business/select", "/api/generate", "/api/rag/ask",
 ]);
 const mark = (message) => console.log("LAB: " + message);
 const app = next({ dev: false, hostname: "localhost", port: 3443 });
@@ -35,6 +37,94 @@ const server = createServer({
   });
 });
 
+const synthetic = "EporedIA synthetic protected answer.";
+
+async function choices(page) {
+  return page.evaluate(async () => {
+    const reply = await fetch("/api/business/companies", { method: "POST" });
+    if (reply.status !== 200) throw new Error("Company lookup failed");
+    return (await reply.json()).companies;
+  });
+}
+
+async function askStatus(page, companyContext) {
+  return page.evaluate(async (value) => {
+    const headers = { "Content-Type": "application/json" };
+    if (value) headers["X-Eporedia-Context"] = value;
+    const reply = await fetch("/api/generate", {
+      method: "POST", headers,
+      body: JSON.stringify({ prompt: "Synthetic question", language: "en" }),
+    });
+    return reply.status;
+  }, companyContext);
+}
+
+async function documentStatus(page, companyContext) {
+  return page.evaluate(async (value) => {
+    const form = new FormData();
+    form.set("question", "Synthetic question");
+    form.set("language", "en");
+    // Valid multipart structure, deliberately invalid PDF content.
+    form.append("files", new File(["invalid PDF"], "synthetic.pdf", { type: "application/pdf" }));
+    const headers = {};
+    if (value) headers["X-Eporedia-Context"] = value;
+    const reply = await fetch("/api/rag/ask", {
+      method: "POST", headers, body: form,
+    });
+    return reply.status;
+  }, companyContext);
+}
+
+async function workspace(page, locale, account) {
+  const assistant = origin + "/" + locale + "/assistant";
+  const confirm = page.getByRole("button", { name: locale === "it" ? "Conferma azienda" : "Confirm company", exact: true });
+  const picker = page.getByRole("combobox");
+  const input = page.locator("#assistant-prompt");
+  await page.goto(assistant);
+  await picker.waitFor();
+  const options = await choices(page);
+  assert.equal(options.length, 2);
+  assert.equal(options.some((item) => item.selected), false);
+  assert.equal(await input.count(), 0);
+  assert.equal(await askStatus(page, options[0].context), 403);
+  await picker.selectOption({ label: "Alfa Demo" });
+  await confirm.click();
+  await input.waitFor();
+  const current = (await choices(page)).find((item) => item.selected);
+  assert.equal(current.name, "Alfa Demo");
+  await input.fill("Synthetic question");
+  await page.locator("form button[type=submit]").click();
+  await page.getByText(synthetic, { exact: true }).waitFor();
+  mark(locale + " — risposta IA protetta ricevuta");
+  await picker.selectOption({ label: "Beta Demo" });
+  await confirm.click();
+  await page.getByText((locale === "it" ? "Azienda attiva: " : "Active company: ") + "Beta Demo", { exact: true }).waitFor();
+  await input.waitFor();
+  const switched = (await choices(page)).find((item) => item.selected);
+  assert.equal(switched.name, "Beta Demo");
+  assert.notEqual(switched.context, current.context);
+  assert.equal(await page.getByText(synthetic, { exact: true }).count(), 0);
+  assert.equal(await askStatus(page, current.context), 403);
+  assert.equal(await askStatus(page, switched.context), 403);
+  assert.equal(await documentStatus(page, switched.context), 403);
+  mark(locale + " — cambio azienda e richieste vietate verificati");
+  await picker.selectOption({ label: "Alfa Demo" });
+  await confirm.click();
+  await page.getByText((locale === "it" ? "Azienda attiva: " : "Active company: ") + "Alfa Demo", { exact: true }).waitFor();
+  await input.waitFor();
+  const restored = (await choices(page)).find((item) => item.selected);
+  assert.notEqual(restored.context, current.context);
+  assert.equal(await askStatus(page, current.context), 403);
+  await page.goto(origin + "/" + locale + "/documents");
+  await page.getByRole("combobox").waitFor();
+  await page.locator("input[type=file]").first().waitFor({ state: "attached" });
+  const badDocument = await documentStatus(page, restored.context);
+  assert.ok([415, 422].includes(badDocument));
+  mark(locale + " — validazione documento nel contesto autorizzato");
+  await page.goto(account);
+  return restored.context;
+}
+
 async function flow(browser, locale, user) {
   const context = await browser.newContext({ serviceWorkers: "block" });
   try {
@@ -52,6 +142,8 @@ async function flow(browser, locale, user) {
     mark(locale + " — caricamento Account");
     await page.goto(account);
     await signIn.waitFor();
+    assert.equal(await askStatus(page, null), 401);
+    assert.equal(await documentStatus(page, null), 401);
     await signIn.click();
     await page.waitForURL((url) => url.origin === provider &&
       url.pathname === "/realms/eporedia-lab/protocol/openid-connect/auth");
@@ -84,13 +176,17 @@ async function flow(browser, locale, user) {
     await page.reload();
     await signOut.waitFor();
     mark(locale + " — sessione confermata dopo il ricaricamento");
+    const previousContext = await workspace(page, locale, account);
+    await signOut.waitFor();
     await signOut.click();
     await signIn.waitFor();
     assert.equal((await context.cookies(origin)).some(
       (item) => item.name === "__Host-eporedia-session"), false);
     await page.reload();
     await signIn.waitFor();
-    mark(locale + " — logout confermato");
+    assert.equal(await askStatus(page, previousContext), 401);
+    assert.equal(await documentStatus(page, previousContext), 401);
+    mark(locale + " — logout e blocco API confermati");
   } finally {
     await context.close();
   }

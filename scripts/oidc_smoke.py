@@ -25,7 +25,14 @@ from alembic.config import Config
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 
-from backend.app.db.models import User
+from backend.app.db.models import (
+    Company,
+    Membership,
+    Role,
+    RoleAssignment,
+    RolePermission,
+    User,
+)
 from backend.app.db.runtime import grant_runtime_reads
 
 IMAGE = "quay.io/keycloak/keycloak:26.8.3"
@@ -36,6 +43,7 @@ APP = "https://localhost:3443"
 CALLBACK = APP + "/api/auth/callback"
 CLIENT = "eporedia-lab"
 AUTH = "http://127.0.0.1:18001"
+BUSINESS = "http://127.0.0.1:18002"
 STATE = Path.home() / ".local/share/eporedia/dev-postgres"
 
 
@@ -296,11 +304,50 @@ def database(subject):
             cfg.attributes["connection"] = conn
             command.upgrade(cfg, "head")
             grant_runtime_reads(conn, schema=schema, role=runtime.username)
-            conn.execute(
-                sa.insert(User.__table__).values(
-                    issuer=ISSUER, subject=subject, name="Marta Demo"
-                )
+            user = conn.scalar(
+                sa.insert(User.__table__)
+                .values(issuer=ISSUER, subject=subject, name="Marta Demo")
+                .returning(User.id)
             )
+            for name in ("Alfa Demo", "Beta Demo"):
+                company = conn.scalar(
+                    sa.insert(Company.__table__).values(name=name).returning(Company.id)
+                )
+                conn.execute(
+                    sa.insert(Membership.__table__).values(
+                        company_id=company, user_id=user, status="active"
+                    )
+                )
+                if name == "Alfa Demo":
+                    role = conn.scalar(
+                        sa.insert(Role.__table__)
+                        .values(company_id=company, name="Synthetic operator")
+                        .returning(Role.id)
+                    )
+                    conn.execute(
+                        sa.insert(RolePermission.__table__),
+                        [
+                            {
+                                "company_id": company,
+                                "role_id": role,
+                                "permission_code": code,
+                            }
+                            for code in (
+                                "assistant.generate",
+                                "documents.upload",
+                                "documents.read",
+                                "documents.ask",
+                            )
+                        ],
+                    )
+                    conn.execute(
+                        sa.insert(RoleAssignment.__table__).values(
+                            company_id=company,
+                            role_id=role,
+                            user_id=user,
+                            scope="company",
+                        )
+                    )
         try:
             url = runtime.update_query_dict({"options": "-c search_path=" + schema})
             yield url.render_as_string(hide_password=False)
@@ -327,11 +374,18 @@ def child_env():
 
 
 @contextmanager
-def backend(folder, runtime_url, secret):
+def backend(folder, runtime_url, secret, *, business=False):
+    port = 18002 if business else 18001
+    target = (
+        "scripts.oidc_business_lab:create_lab_app"
+        if business
+        else "backend.app.auth_app:create_auth_app"
+    )
     env = {
         **child_env(),
         "SSL_CERT_FILE": str(folder / "provider.crt"),
         "EPOREDIA_RUNTIME_DATABASE_URL": runtime_url,
+        "EPOREDIA_AUTH_PUBLIC_ORIGIN": APP,
         "EPOREDIA_OIDC_ISSUER": ISSUER,
         "EPOREDIA_OIDC_AUTHORIZATION_ENDPOINT": BASE + "/auth",
         "EPOREDIA_OIDC_TOKEN_ENDPOINT": BASE + "/token",
@@ -345,12 +399,12 @@ def backend(folder, runtime_url, secret):
             sys.executable,
             "-m",
             "uvicorn",
-            "backend.app.auth_app:create_auth_app",
+            target,
             "--factory",
             "--host",
             "127.0.0.1",
             "--port",
-            "18001",
+            str(port),
             "--no-access-log",
             "--no-proxy-headers",
         ],
@@ -362,17 +416,27 @@ def backend(folder, runtime_url, secret):
         for _ in range(60):
             if process.poll() is not None:
                 break
-            conn = HTTPConnection("127.0.0.1", 18001, timeout=2)
+            conn = HTTPConnection("127.0.0.1", port, timeout=2)
             ready = False
             try:
-                conn.request("GET", "/auth/session")
-                ready = conn.getresponse().status == 401
+                conn.request("GET", "/health" if business else "/auth/session")
+                reply = conn.getresponse()
+                ready = (
+                    reply.status == 200
+                    and reply.getheader("X-Eporedia-Protected") == "1"
+                    if business
+                    else reply.status == 401
+                )
             except (OSError, HTTPException):
                 pass
             finally:
                 conn.close()
             if ready:
-                info("OK — servizio di autenticazione e sessione anonima.")
+                info(
+                    "OK — servizio business protetto."
+                    if business
+                    else "OK — servizio di autenticazione e sessione anonima."
+                )
                 yield
                 return
             time.sleep(0.5)
@@ -393,6 +457,7 @@ def browser(folder, pins, passwords):
         "NODE_ENV": "production",
         "NEXT_TELEMETRY_DISABLED": "1",
         "EPOREDIA_AUTH_SERVICE_URL": AUTH,
+        "EPOREDIA_BUSINESS_SERVICE_URL": BUSINESS,
         "EPOREDIA_AUTH_PUBLIC_ORIGIN": APP,
         "EPOREDIA_AUTH_AUTHORIZATION_ENDPOINT": BASE + "/auth",
     }
@@ -403,7 +468,7 @@ def browser(folder, pins, passwords):
         input=json.dumps({"folder": str(folder), "pins": pins, "passwords": passwords}),
         text=True,
         check=False,
-        timeout=180,
+        timeout=240,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
     )
@@ -424,7 +489,7 @@ def main():
     full = not sys.argv[1:]
     if full and not Path("frontend/.next/BUILD_ID").is_file():
         raise LabError("Esegui prima npm run build nella cartella frontend.")
-    for port in ([18443, 18001, 3443] if full else [18443]):
+    for port in ([18443, 18001, 18002, 3443] if full else [18443]):
         with socket.socket() as sock:
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
@@ -441,7 +506,11 @@ def main():
         with keycloak(folder, realm(subject, secret, passwords)):
             if full:
                 pins.append(certificate(folder, "app", "DNS:localhost"))
-                with database(subject) as url, backend(folder, url, secret):
+                with (
+                    database(subject) as url,
+                    backend(folder, url, secret),
+                    backend(folder, url, secret, business=True),
+                ):
                     info("Prova browser in corso…")
                     browser(folder, pins, passwords)
     info("OK — verifica completata.")
