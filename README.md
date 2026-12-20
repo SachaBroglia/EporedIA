@@ -104,13 +104,13 @@ Next development phase:
 
 ### Software Quality
 
-- 357 passing automated test cases.
-- 22 browser end-to-end tests using Playwright.
+- Unified automated test reporting through GitHub Actions.
+- Browser end-to-end tests using Playwright.
 - Automated desktop and mobile browser validation.
 - Automated quality checks through GitHub Actions.
-- 228 backend tests using pytest.
-- 35 [PostgreSQL integration tests](docs/database.md) for companies, sites, users and memberships.
-- 72 frontend tests using Vitest and React Testing Library.
+- Backend tests using pytest.
+- [PostgreSQL integration tests](docs/database.md) for companies, sites, users, memberships and scoped role permissions.
+- Frontend tests using Vitest and React Testing Library.
 - Automated component testing in Italian and English.
 - Mocked AI responses and network failure simulations.
 - Upload validation and boundary value testing.
@@ -733,13 +733,7 @@ Browser tests are included in GitHub Actions.
 
 ### Automated Testing Summary
 
-| Layer | Tests |
-|---|---:|
-| Backend | 228 |
-| PostgreSQL | 35 |
-| Frontend components | 72 |
-| Browser end-to-end | 22 |
-| Total | 357 |
+See the latest [Continuous Integration report](https://github.com/SachaBroglia/EporedIA/actions/workflows/ci.yml) for the current test counts and results.
 
 ### Manual OCR Validation
 
@@ -997,6 +991,7 @@ German and Portuguese.
 ### Phase 6 — Quality, Security and Deployment
 
 - [ ] Authentication and data security
+- [x] Company-scoped roles and permissions (database foundation)
 - [x] Continuous integration
 - [x] Frontend automated testing infrastructure
 - [x] Frontend component and interaction testing

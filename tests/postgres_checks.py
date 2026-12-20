@@ -10,9 +10,19 @@ from alembic.config import Config
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from backend.app.db.authorization import authorized_action_revision
 from backend.app.db.connection import database_url
 from backend.app.db.memberships import active_membership_revision
-from backend.app.db.models import Company, Membership, Site, User
+from backend.app.db.models import (
+    Company,
+    Membership,
+    Permission,
+    Role,
+    RoleAssignment,
+    RolePermission,
+    Site,
+    User,
+)
 
 
 @pytest.fixture
@@ -333,3 +343,348 @@ def test_profile_identity_cannot_be_transferred(session, two_companies, column):
     with pytest.raises(IntegrityError) as exc:
         session.flush()
     assert exc.value.orig.sqlstate == "23514"
+
+
+@pytest.fixture
+def access_data(session, two_companies):
+    user, a, b = two_companies
+    ivrea = Site(company_id=a.id, name="Ivrea", code="IV")
+    turin = Site(company_id=a.id, name="Turin", code="TO")
+    pola = Site(company_id=b.id, name="Pola", code="PU")
+    reader = Role(company_id=a.id, name="Accounting reader")
+    mover = Role(company_id=a.id, name="Stock operator")
+    foreign = Role(company_id=b.id, name="Reviewer")
+    session.add_all([ivrea, turin, pola, reader, mover, foreign])
+    session.flush()
+    return user, a, b, ivrea, turin, pola, reader, mover, foreign
+
+
+def grant_permission(session, role, code):
+    grant = RolePermission(
+        company_id=role.company_id, role_id=role.id, permission_code=code
+    )
+    session.add(grant)
+    session.flush()
+    return grant
+
+
+def assign_role(session, user, role, site=None):
+    assignment = RoleAssignment(
+        company_id=role.company_id,
+        user_id=user.id,
+        role_id=role.id,
+        scope="company" if site is None else "site",
+        site_id=None if site is None else site.id,
+    )
+    session.add(assignment)
+    session.flush()
+    return assignment
+
+
+def allowed(session, user, company, code, site=None):
+    return authorized_action_revision(
+        session,
+        user_id=user.id,
+        company_id=company.id,
+        permission=code,
+        scope="company" if site is None else "site",
+        site_id=None if site is None else site.id,
+    )
+
+
+def test_permission_catalog_without_default_grants(session, access_data):
+    user, a, _, ivrea, _, _, reader, _, _ = access_data
+    codes = set(session.scalars(sa.select(Permission.code)))
+    assert {
+        "access.manage",
+        "documents.read",
+        "reports.sales.read",
+        "inventory.move",
+    } <= codes
+    assert session.scalar(sa.select(sa.func.count()).select_from(RolePermission)) == 0
+    assert session.scalar(sa.select(sa.func.count()).select_from(RoleAssignment)) == 0
+    assert not allowed(session, user, a, "inventory.read", ivrea)
+    assign_role(session, user, reader)
+    assert not allowed(session, user, a, "inventory.read", ivrea)
+
+
+def test_same_assignment_must_grant_action_and_scope(session, access_data):
+    user, a, b, ivrea, turin, pola, reader, mover, foreign = access_data
+    grant_permission(session, reader, "inventory.read")
+    grant_permission(session, reader, "reports.sales.read")
+    grant_permission(session, mover, "inventory.move")
+    grant_permission(session, foreign, "reports.accounting.read")
+    assign_role(session, user, reader)
+    assign_role(session, user, mover, ivrea)
+    assign_role(session, user, foreign)
+    assert allowed(session, user, a, "inventory.read", ivrea)
+    assert allowed(session, user, a, "inventory.read", turin)
+    assert allowed(session, user, a, "inventory.read")
+    assert allowed(session, user, a, "inventory.move", ivrea)
+    assert not allowed(session, user, a, "inventory.move", turin)
+    assert not allowed(session, user, a, "inventory.move")
+    assert allowed(session, user, a, "reports.sales.read")
+    assert not allowed(session, user, a, "sales.read")
+    assert not allowed(session, user, a, "sales.export")
+    assert not allowed(session, user, a, "reports.export")
+    assert not allowed(session, user, a, "access.manage")
+    assert not allowed(session, user, a, "accounting.approve")
+    assert not allowed(session, user, a, "inventory.read", pola)
+    assert allowed(session, user, b, "reports.accounting.read", pola)
+    assert not allowed(session, user, b, "inventory.read", pola)
+    assert not allowed(session, user, b, "reports.sales.read")
+
+
+def test_unknown_or_missing_site_denied(session, access_data):
+    user, a, _, ivrea, _, _, reader, _, _ = access_data
+    grant_permission(session, reader, "inventory.read")
+    assign_role(session, user, reader)
+    for scope, site_id in [
+        ("site", None),
+        ("site", uuid4()),
+        ("company", ivrea.id),
+        ("unknown", None),
+    ]:
+        assert (
+            authorized_action_revision(
+                session,
+                user_id=user.id,
+                company_id=a.id,
+                permission="inventory.read",
+                scope=scope,
+                site_id=site_id,
+            )
+            is None
+        )
+    assert not allowed(session, user, a, "inventory.UNKNOWN", ivrea)
+
+
+@pytest.mark.parametrize(
+    "inactive", ["membership", "pending", "user", "company", "site"]
+)
+def test_inactive_context_denied(session, access_data, inactive):
+    user, a, _, ivrea, turin, _, reader, _, _ = access_data
+    grant_permission(session, reader, "inventory.read")
+    assign_role(session, user, reader)
+    assert allowed(session, user, a, "inventory.read", ivrea)
+    if inactive in ("membership", "pending"):
+        link = session.get(Membership, (a.id, user.id))
+        link.status = "suspended" if inactive == "membership" else "pending"
+    elif inactive == "user":
+        user.active = False
+    elif inactive == "company":
+        a.active = False
+    else:
+        ivrea.active = False
+    session.flush()
+    assert not allowed(session, user, a, "inventory.read", ivrea)
+    if inactive == "site":
+        assert allowed(session, user, a, "inventory.read", turin)
+
+
+def test_action_without_membership_denied(session, access_data):
+    _, a, _, ivrea, _, _, reader, _, _ = access_data
+    outsider = demo_user(subject="Outsider")
+    session.add(outsider)
+    session.flush()
+    grant_permission(session, reader, "inventory.read")
+    assert not allowed(session, outsider, a, "inventory.read", ivrea)
+
+
+@pytest.mark.parametrize("foreign_key", ["role", "membership", "site"])
+def test_assignment_cross_company_or_missing_parent_rejected(
+    session, access_data, foreign_key
+):
+    user, a, _, ivrea, _, pola, reader, _, foreign = access_data
+    assignment = RoleAssignment(
+        company_id=a.id,
+        user_id=uuid4() if foreign_key == "membership" else user.id,
+        role_id=foreign.id if foreign_key == "role" else reader.id,
+        scope="site",
+        site_id=pola.id if foreign_key == "site" else ivrea.id,
+    )
+    session.add(assignment)
+    with pytest.raises(IntegrityError) as exc:
+        session.flush()
+    assert exc.value.orig.diag.constraint_name == f"fk_role_assignments_{foreign_key}"
+
+
+def test_permission_cannot_cross_companies(session, access_data):
+    _, a, _, _, _, _, _, _, foreign = access_data
+    session.add(
+        RolePermission(
+            company_id=a.id, role_id=foreign.id, permission_code="documents.read"
+        )
+    )
+    with pytest.raises(IntegrityError) as exc:
+        session.flush()
+    assert exc.value.orig.diag.constraint_name == "fk_role_permissions_role"
+
+
+def test_unknown_permission_rejected(session, access_data):
+    _, _, _, _, _, _, reader, _, _ = access_data
+    with pytest.raises(IntegrityError) as exc:
+        grant_permission(session, reader, "unknown.action")
+    assert exc.value.orig.sqlstate == "23503"
+
+
+@pytest.mark.parametrize(
+    "scope,has_site", [("site", False), ("company", True), ("other", False)]
+)
+def test_invalid_assignment_scope_rejected(session, access_data, scope, has_site):
+    user, a, _, ivrea, _, _, reader, _, _ = access_data
+    session.add(
+        RoleAssignment(
+            company_id=a.id,
+            user_id=user.id,
+            role_id=reader.id,
+            scope=scope,
+            site_id=ivrea.id if has_site else None,
+        )
+    )
+    with pytest.raises(IntegrityError) as exc:
+        session.flush()
+    assert exc.value.orig.diag.constraint_name == "ck_role_assignments_scope"
+
+
+@pytest.mark.parametrize("site_scoped", [False, True])
+def test_duplicate_assignment_rejected(session, access_data, site_scoped):
+    user, _, _, ivrea, _, _, reader, _, _ = access_data
+    site = ivrea if site_scoped else None
+    assign_role(session, user, reader, site)
+    with pytest.raises(IntegrityError) as exc:
+        assign_role(session, user, reader, site)
+    assert exc.value.orig.sqlstate == "23505"
+
+
+def test_multiple_sites_and_multiple_roles_allowed(session, access_data):
+    user, a, _, ivrea, turin, _, reader, mover, _ = access_data
+    grant_permission(session, reader, "inventory.read")
+    grant_permission(session, mover, "inventory.move")
+    assign_role(session, user, reader, ivrea)
+    assign_role(session, user, reader, turin)
+    assign_role(session, user, mover, ivrea)
+    assert allowed(session, user, a, "inventory.read", turin)
+    assert allowed(session, user, a, "inventory.move", ivrea)
+    assert not allowed(session, user, a, "inventory.move", turin)
+    assert not allowed(session, user, a, "inventory.read")
+
+
+def test_revision_changes_on_grant_and_revocation(session, access_data):
+    user, a, b, ivrea, _, _, reader, _, _ = access_data
+    initial = revision_for(session, user, a)
+    other = revision_for(session, user, b)
+    assignment = assign_role(session, user, reader, ivrea)
+    assigned = revision_for(session, user, a)
+    assert assigned != initial
+    permission = grant_permission(session, reader, "inventory.read")
+    granted = revision_for(session, user, a)
+    assert granted != assigned
+    assert allowed(session, user, a, "inventory.read", ivrea) == granted
+    session.delete(permission)
+    session.flush()
+    revoked = revision_for(session, user, a)
+    assert revoked != granted
+    assert not allowed(session, user, a, "inventory.read", ivrea)
+    grant_permission(session, reader, "inventory.read")
+    reinstated = revision_for(session, user, a)
+    session.delete(assignment)
+    session.flush()
+    assert revision_for(session, user, a) != reinstated
+    assert not allowed(session, user, a, "inventory.read", ivrea)
+    assert revision_for(session, user, b) == other
+
+
+def test_site_deactivation_and_reactivation_rotate_revision(session, access_data):
+    user, a, b, ivrea, _, _, reader, _, _ = access_data
+    grant_permission(session, reader, "inventory.read")
+    assign_role(session, user, reader)
+    before = revision_for(session, user, a)
+    other = revision_for(session, user, b)
+    ivrea.active = False
+    session.flush()
+    changed = revision_for(session, user, a)
+    assert changed != before
+    assert not allowed(session, user, a, "inventory.read", ivrea)
+    ivrea.active = True
+    session.flush()
+    assert allowed(session, user, a, "inventory.read", ivrea) not in (
+        before,
+        changed,
+        None,
+    )
+    assert revision_for(session, user, b) == other
+
+
+@pytest.mark.parametrize("kind", ["permission", "assignment"])
+def test_grant_cannot_be_updated_in_place(session, access_data, kind):
+    user, _, _, ivrea, _, _, reader, _, _ = access_data
+    if kind == "permission":
+        grant = grant_permission(session, reader, "inventory.read")
+        grant.permission_code = "inventory.move"
+    else:
+        assignment = assign_role(session, user, reader, ivrea)
+        assignment.scope = "company"
+        assignment.site_id = None
+    with pytest.raises(IntegrityError) as exc:
+        session.flush()
+    assert exc.value.orig.sqlstate == "23514"
+
+
+def test_upgrade_roles_preserves_membership_and_never_grants_access(migrated):
+    conn, cfg = migrated
+    command.downgrade(cfg, "0002")
+    company = conn.scalar(sa.insert(Company).values(name="Demo").returning(Company.id))
+    user = conn.scalar(
+        sa.insert(User)
+        .values(name="Marta", issuer="https://demo.invalid", subject="Marta")
+        .returning(User.id)
+    )
+    before = conn.scalar(
+        sa.insert(Membership)
+        .values(company_id=company, user_id=user, status="active")
+        .returning(Membership.access_revision)
+    )
+    command.upgrade(cfg, "head")
+    assert (
+        conn.scalar(
+            sa.select(Membership.access_revision).where(
+                Membership.company_id == company, Membership.user_id == user
+            )
+        )
+        == before
+    )
+    assert conn.scalar(sa.select(sa.func.count()).select_from(RoleAssignment)) == 0
+    with Session(conn, join_transaction_mode="create_savepoint") as s:
+        assert (
+            authorized_action_revision(
+                s,
+                user_id=user,
+                company_id=company,
+                permission="access.manage",
+                scope="company",
+            )
+            is None
+        )
+
+
+def test_grant_and_revision_rollback_together(session, access_data):
+    user, a, _, ivrea, _, _, reader, _, _ = access_data
+    grant_permission(session, reader, "inventory.read")
+    before = revision_for(session, user, a)
+    with session.begin_nested() as nested:
+        assign_role(session, user, reader, ivrea)
+        assert allowed(session, user, a, "inventory.read", ivrea) != before
+        nested.rollback()
+    assert not allowed(session, user, a, "inventory.read", ivrea)
+    assert revision_for(session, user, a) == before
+
+
+def test_role_names_unique_only_within_company(session, access_data):
+    _, a, b, _, _, _, reader, _, _ = access_data
+    session.add(Role(company_id=b.id, name=reader.name))
+    session.flush()
+    session.add(Role(company_id=a.id, name=reader.name))
+    with pytest.raises(IntegrityError) as exc:
+        session.flush()
+    assert exc.value.orig.diag.constraint_name == "uq_roles_company_name"

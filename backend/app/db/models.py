@@ -1,4 +1,4 @@
-"""Company, site, user and membership records. No role grants yet."""
+"""Company, site, user, membership and scoped role records."""
 
 from datetime import datetime
 from uuid import UUID
@@ -83,3 +83,110 @@ class Membership(Base):
     created_at: Mapped[datetime] = mapped_column(
         sa.DateTime(timezone=True), server_default=sa.func.now()
     )
+
+
+class Role(Base):
+    """Company-defined role with no permissions by default."""
+
+    __tablename__ = "roles"
+    __table_args__ = (
+        sa.CheckConstraint("name ~ '[^[:space:]]'", name="ck_roles_name"),
+        sa.UniqueConstraint("company_id", "id", name="uq_roles_company_id"),
+        sa.UniqueConstraint("company_id", "name", name="uq_roles_company_name"),
+    )
+    id: Mapped[UUID] = mapped_column(
+        primary_key=True, server_default=sa.text("gen_random_uuid()")
+    )
+    company_id: Mapped[UUID] = mapped_column(
+        sa.ForeignKey("companies.id", ondelete="RESTRICT")
+    )
+    name: Mapped[str] = mapped_column(sa.String(200))
+
+
+class Permission(Base):
+    """Stable action codes populated by migrations, not administrators."""
+
+    __tablename__ = "permissions"
+    __table_args__ = (
+        sa.CheckConstraint(
+            "code ~ '^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$'",
+            name="ck_permissions_code",
+        ),
+    )
+    code: Mapped[str] = mapped_column(sa.String(80, collation="C"), primary_key=True)
+
+
+class RolePermission(Base):
+    """An explicit permission of a role in the same company."""
+
+    __tablename__ = "role_permissions"
+    __table_args__ = (
+        sa.ForeignKeyConstraint(
+            ["company_id", "role_id"],
+            ["roles.company_id", "roles.id"],
+            ondelete="RESTRICT",
+            name="fk_role_permissions_role",
+        ),
+    )
+    company_id: Mapped[UUID] = mapped_column(primary_key=True)
+    role_id: Mapped[UUID] = mapped_column(primary_key=True)
+    permission_code: Mapped[str] = mapped_column(
+        sa.ForeignKey("permissions.code", ondelete="RESTRICT"), primary_key=True
+    )
+
+
+class RoleAssignment(Base):
+    """One role assigned to a membership at company or site scope."""
+
+    __tablename__ = "role_assignments"
+    __table_args__ = (
+        sa.ForeignKeyConstraint(
+            ["company_id", "role_id"],
+            ["roles.company_id", "roles.id"],
+            ondelete="RESTRICT",
+            name="fk_role_assignments_role",
+        ),
+        sa.ForeignKeyConstraint(
+            ["company_id", "user_id"],
+            ["memberships.company_id", "memberships.user_id"],
+            ondelete="RESTRICT",
+            name="fk_role_assignments_membership",
+        ),
+        sa.ForeignKeyConstraint(
+            ["company_id", "site_id"],
+            ["sites.company_id", "sites.id"],
+            ondelete="RESTRICT",
+            name="fk_role_assignments_site",
+        ),
+        sa.CheckConstraint(
+            "(scope = 'company' AND site_id IS NULL) OR "
+            "(scope = 'site' AND site_id IS NOT NULL)",
+            name="ck_role_assignments_scope",
+        ),
+        sa.Index(
+            "uq_role_assignments_company",
+            "company_id",
+            "user_id",
+            "role_id",
+            unique=True,
+            postgresql_where=sa.text("scope = 'company'"),
+        ),
+        sa.Index(
+            "uq_role_assignments_site",
+            "company_id",
+            "user_id",
+            "role_id",
+            "site_id",
+            unique=True,
+            postgresql_where=sa.text("scope = 'site'"),
+        ),
+        sa.Index("ix_role_assignments_role", "company_id", "role_id"),
+    )
+    id: Mapped[UUID] = mapped_column(
+        primary_key=True, server_default=sa.text("gen_random_uuid()")
+    )
+    company_id: Mapped[UUID]
+    user_id: Mapped[UUID]
+    role_id: Mapped[UUID]
+    scope: Mapped[str] = mapped_column(sa.String(16))
+    site_id: Mapped[UUID | None]
