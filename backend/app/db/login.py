@@ -1,7 +1,5 @@
 """Orchestrate the internal OIDC login flow, using the restricted runtime."""
 
-from dataclasses import dataclass
-
 from sqlalchemy.engine import Engine
 
 from backend.app.auth.oidc import IdentityVerificationError
@@ -13,14 +11,8 @@ from backend.app.auth.provider import (
     exchange_and_verify,
     parse_callback,
 )
-from backend.app.auth.sessions import SessionCredential
+from backend.app.auth.sessions import LoginStart, SessionCredential
 from backend.app.db.sessions import begin_login, consume_login, issue_session
-
-
-@dataclass(frozen=True, slots=True, repr=False)
-class LoginStart:
-    authorization_url: str
-    browser_binding: str
 
 
 def start_login(engine: Engine, config: ProviderConfig) -> LoginStart:
@@ -41,7 +33,7 @@ def complete_login(
     """Only a successful consumed callback and verified identity issue a session.
 
     The browser binding must come from the dedicated secure cookie, not
-    the query or a form. No browser route or cookie handling exists yet.
+    the query or a form. The isolated auth HTTP service supplies that cookie.
     Provider failures consume the attempt; restart instead of retrying.
     """
     callback = parse_callback(raw_query)

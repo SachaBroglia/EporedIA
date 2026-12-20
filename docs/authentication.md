@@ -1,10 +1,11 @@
-# Authentication foundation — Phase 6.39A–C
+# Authentication foundation — Phase 6.39A–D
 
 This step implements offline, server-side verification of OpenID Connect
 ID tokens, exact identity resolution, single-use login attempts and
 revocable server-side identity sessions in PostgreSQL, and an internal
-provider code-flow integration. It does not expose login routes, deliver
-browser cookies, or protect existing HTTP endpoints yet.
+provider code-flow integration and an isolated authentication-only HTTP
+service. It does not protect the existing demo API or integrate the browser
+frontend yet.
 Use synthetic development data only.
 
 ## Deployment direction
@@ -96,7 +97,8 @@ the callback must recover them for verification and token exchange.
 Never include them in logs, browser storage, AI prompts or the response
 body. The state and PKCE challenge are intended for the authorization
 request; the browser binding is intended for a dedicated secure cookie.
-No cookie or actual redirect is implemented here.
+The HTTP layer introduced in Phase 6.39D provides these in the separate
+authentication-only service.
 
 `consume_login` checks both provided state and browser cookie binding and
 deletes the matching unexpired row in one database statement. A wrong
@@ -182,8 +184,8 @@ URLs, client-selected providers, request-derived callback origins,
 automatic account creation or provider roles as permission grants.
 
 `backend.app.db.login.start_login` commits the pending attempt and returns
-the authorization URL and separate browser binding. The upcoming HTTP
-layer must set a dedicated protected cookie for that binding. It must not
+the authorization URL and separate browser binding. The isolated HTTP
+layer sets a dedicated protected cookie for that binding. It must not
 return the binding through JSON or append it to the authorization URL.
 
 `complete_login` parses the bounded raw callback query, rejects duplicate
@@ -193,8 +195,8 @@ the OAuth authorization response issuer parameter (RFC 9207) to match the
 configured issuer exactly. Choose and test a provider with that support.
 A provider-denied, wrong-issuer or failed token exchange after consumption
 requires a new attempt. Invalid state, invalid browser binding or expired
-attempt never results in a code exchange. The actual HTTP route must avoid
-query-string logging, URL leakage, and exposing provider error details.
+attempt never results in a code exchange. The isolated HTTP route redirects to a fixed clean URL and suppresses
+provider error details. Deployment must also disable query-string logging.
 
 The client then posts the code, exact redirect URI and recovered PKCE
 verifier to the configured token endpoint using client_secret_basic.
@@ -218,23 +220,112 @@ installations; do not disable certificate validation.
 The integration tests use locally generated synthetic signed tokens and
 real isolated PostgreSQL schemas. Separate loopback HTTPS tests exercise
 certificate trust and refusal to re-post a code on redirect. They do not
-prove compatibility with a deployed identity provider. The provider has
-not been selected, installed, or configured; no login endpoints have been
-mounted. Cookie handling, login UI, provider-side logout, authentication
-dependencies, resource-level authorization, full-stack tests and security
-review remain necessary before using real business data.
+prove compatibility with a deployed identity provider. The provider has not been selected, installed, or configured. Phase 6.39D
+adds private HTTP routes for testing that integration. Login UI, provider-side
+logout, authentication dependencies on business routes, resource-level
+authorization, full-stack tests and security review remain necessary.
+
+## Phase 6.39D — Isolated authentication HTTP service
+
+The new ASGI factory `backend.app.auth_app:create_auth_app` deliberately
+does not mount authentication beside the existing unsecured demonstration
+API. It exposes only these endpoints:
+
+| Method | Internal path | Result |
+| --- | --- | --- |
+| POST | /auth/login | Commit login attempt, set binding cookie, 303 to configured provider |
+| GET | /auth/callback | Consume attempt, validate exchange, issue session, 303 to fixed clean URL |
+| GET | /auth/session | Current authenticated user UUID, or 401 |
+| POST | /auth/logout | Revoke application session, clear cookies, 204 |
+| GET | /auth/failed | Generic 401 login failure |
+| GET | /auth/unavailable | Generic 503 service failure |
+
+The service refuses to start without complete OIDC settings, a distinct
+restricted runtime database credential and a verified current schema/role.
+The existing prototype API is unchanged; do not assume business endpoints
+are authenticated just because these routes exist. Do not combine them
+in a public deployment before operation-specific tenant authorization is
+enforced. No AI, document, interactive docs or OpenAPI routes are mounted
+in this authentication-only app.
+
+For a private, synthetic integration environment, after configuring the
+variables above and running PostgreSQL migrations, the opt-in command is:
+
+```bash
+python -m uvicorn backend.app.auth_app:create_auth_app --factory --host 127.0.0.1 --port 8001 --no-access-log
+```
+
+This private listener is intended to be reached via a trusted HTTPS
+reverse proxy; the browser must see the configured HTTPS origin. It is
+not an instruction to expose this port publicly. Install requirements.txt
+and requirements-db.txt, and supply EPOREDIA_RUNTIME_DATABASE_URL using
+the dedicated runtime credential rather than an owner DSN. No fallback
+to EPOREDIA_DATABASE_URL is allowed. Restrict permissions on provider
+credentials and avoid command-line secret arguments, source files or logs.
+
+The registered public redirect URI must have either /auth/callback or
+/api/auth/callback as its path. The latter is reserved for a future
+same-origin frontend proxy that rewrites /api/auth/* to the internal
+/auth/* routes. The service derives the allowed browser origin and fixed
+post-callback /session, /failed and /unavailable destinations from this
+operator-configured URI, not Host, Forwarded or user-supplied return URLs.
+The successful callback currently lands on the session status endpoint;
+a fixed localized frontend landing page will be connected later.
+
+Both credential cookies are host-only (__Host- prefix, Path=/, no Domain),
+Secure, HttpOnly and SameSite=Lax. The binding cookie lasts five minutes
+and is cleared after the callback. Lax permits the provider's top-level
+GET callback and allows an existing session to be revoked upon successful
+re-login. The opaque session cookie lasts at most eight hours; the database
+also enforces the 30-minute idle limit independent of client cookie expiry.
+No cookie value is returned in a JSON body or placed in a URL. Duplicate,
+oversized and malformed credential cookies are rejected. The session
+endpoint accepts the cookie only, never a query token or Authorization
+bearer header. User UUID returned from that endpoint is not a credential
+or evidence of business authorization.
+
+Login initiation and logout require POST and an exact Origin header
+matching the configured public HTTPS origin. Missing, null, foreign or
+ambiguous origins are rejected. If Sec-Fetch-Site is present, it must be
+same-origin. There is no Referer fallback and no permissive CORS.
+The callback is the intentional cross-origin top-level GET exception:
+its existing state, exact issuer, nonce, PKCE and browser-cookie binding
+checks provide the transaction-specific protection. SameSite alone is
+not assumed sufficient for state-changing requests.
+
+Successful re-login issues a fresh session and invalidates the previously
+presented session before replacing its cookie. Failed callback attempts
+clear the binding without destroying a previously valid session. If the
+old session cannot be revoked, the service delivers no new cookie and
+attempts to revoke the undisclosed new session. Logout is local application
+logout only; it is idempotent and reports failure instead of claiming
+success when the revocation database is unavailable. The upstream identity
+provider's SSO session is not logged out by this step.
+
+Responses include no-store, no-referrer, nosniff and framing restrictions;
+known and unexpected errors return generic messages without exception
+details. Callback outcomes redirect away from the raw query. A production
+reverse proxy and telemetry pipeline must still avoid logging callback
+queries or Cookie/Set-Cookie/Authorization headers, terminate trusted TLS,
+enforce request size/deadline limits, restrict egress, and preserve the
+original Origin and cookie headers while preventing public access to the
+private service. Rate limiting, expiration cleanup, provider-side logout
+and audit are prerequisites for exposing login to untrusted users.
+Real-provider browser cookie semantics, proxy behavior and interactive
+login have not yet been validated. Tests exercise HTTP contracts with a
+synthetic service, plus real PostgreSQL and locally signed provider
+responses through the opt-in factory.
 
 ## Next steps before enabling access
 
 - Select and provision a trusted provider with a confidential client,
   exact registered redirect, RFC 9207 issuer support, RS256 and PKCE S256.
   Verify provider metadata, credentials, certificate trust and key rotation.
-- Mount the opt-in HTTP login and callback routes, connect them to the
-  committed attempt and real provider integration, and deliver secure
-  browser cookies without exposing session credentials.
-- Add secure cookie transport, logout, CSRF defenses, bounded expiry cleanup,
-  rate limits, provider-side revocation, recovery and audit. Rotate session
-  identifiers at authentication and future privilege/context transitions.
+- Configure a trusted HTTPS same-origin proxy and connect the isolated
+  auth routes to the frontend, then exercise the real provider and cookies.
+- Add bounded expiry cleanup, rate limits, provider-side revocation/logout,
+  recovery and audit. Rotate session identifiers at future privilege/context
+  transitions. Validate full-stack CSRF protections and HTTP deadlines.
 - Connect every authenticated request to live session validation and
   separately scoped membership revision checks. Do not log raw credentials
   or tokens.
@@ -250,7 +341,7 @@ Install the pinned dependencies from requirements.txt and
 requirements-dev.txt. Run:
 
 ```bash
-python -m pytest -q tests/test_oidc.py tests/test_auth_sessions.py tests/test_oidc_provider.py
+python -m pytest -q tests/test_oidc.py tests/test_auth_sessions.py tests/test_oidc_provider.py tests/test_auth_http.py
 bash scripts/dev_database.sh
 ```
 
@@ -274,3 +365,5 @@ require tests.
 - [PostgreSQL CREATE FUNCTION security guidance](https://www.postgresql.org/docs/16/sql-createfunction.html)
 - [OAuth 2.0 Security Best Current Practice — RFC 9700](https://www.rfc-editor.org/rfc/rfc9700.html)
 - [OAuth Authorization Server Issuer Identification — RFC 9207](https://www.rfc-editor.org/rfc/rfc9207)
+- [OWASP Cross-Site Request Forgery Prevention Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html)
+- [MDN secure cookie configuration](https://developer.mozilla.org/en-US/docs/Web/Security/Practical_implementation_guides/Cookies)

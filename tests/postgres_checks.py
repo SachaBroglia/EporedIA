@@ -3,6 +3,7 @@
 import time
 from base64 import urlsafe_b64encode
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import timedelta
 from hashlib import sha256
 from pathlib import Path
@@ -17,13 +18,16 @@ import sqlalchemy as sa
 from alembic import command
 from alembic.config import Config
 from cryptography.hazmat.primitives.asymmetric import rsa
+from fastapi.testclient import TestClient
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.app.auth import provider
+from backend.app.auth.http import LOGIN_COOKIE, SESSION_COOKIE
 from backend.app.auth.oidc import VerifiedIdentity
 from backend.app.auth.provider import LoginError, ProviderConfig, ProviderError
-from backend.app.auth.sessions import new_secret, secret_digest
+from backend.app.auth.sessions import LoginStart, new_secret, secret_digest
+from backend.app.auth_app import create_auth_app
 from backend.app.db.authorization import authorized_action_revision
 from backend.app.db.connection import database_url
 from backend.app.db.identities import resolve_verified_user
@@ -1886,3 +1890,219 @@ def test_expired_callback_never_contacts_provider(
         )
     assert not calls
     assert_no_issued_sessions(env)
+
+
+@pytest.fixture
+def auth_http_config(login_config):
+    return replace(login_config, redirect_uri="https://app.demo.invalid/auth/callback")
+
+
+def configure_auth_http(monkeypatch, env, config, *, owner=False):
+    for field, name in provider._ENV_FIELDS.items():
+        monkeypatch.setenv(name, getattr(config, field))
+    engine = env.owner if owner else env.runtime
+    with engine.connect() as conn:
+        schema = conn.scalar(sa.text("SELECT current_schema()"))
+    url = engine.url.update_query_dict({"options": f"-c search_path={schema}"})
+    monkeypatch.setenv(
+        "EPOREDIA_RUNTIME_DATABASE_URL", url.render_as_string(hide_password=False)
+    )
+
+
+@pytest.fixture
+def auth_http_client(monkeypatch, isolated_runtime, auth_http_config):
+    configure_auth_http(monkeypatch, isolated_runtime, auth_http_config)
+    with TestClient(
+        create_auth_app(), base_url="https://app.demo.invalid", follow_redirects=False
+    ) as client:
+        yield client
+
+
+def http_begin(client):
+    response = client.post(
+        "/auth/login", headers={"Origin": "https://app.demo.invalid"}
+    )
+    assert response.status_code == 303
+    return LoginStart(response.headers["location"], response.cookies[LOGIN_COOKIE])
+
+
+def http_complete(client, start, config):
+    return client.get("/auth/callback?" + login_query(start, config))
+
+
+def test_real_database_http_login_session_and_logout(
+    isolated_runtime,
+    auth_http_config,
+    auth_http_client,
+    monkeypatch,
+    demo_login_signing_key,
+):
+    env, config, client = isolated_runtime, auth_http_config, auth_http_client
+    start = http_begin(client)
+    calls = fake_login_provider(monkeypatch, config, start, demo_login_signing_key)
+    response = http_complete(client, start, config)
+    assert response.status_code == 303
+    assert response.headers["location"] == "https://app.demo.invalid/auth/session"
+    token = response.cookies[SESSION_COOKIE]
+    assert secret_digest(token) is not None
+    assert token not in response.text and token not in response.headers["location"]
+    assert client.get("/auth/session").json() == {
+        "authenticated": True,
+        "user_id": str(env.ids.marta),
+    }
+    assert len(calls) == 2
+    assert authenticate_session(env.runtime, token) == env.ids.marta
+    logout = client.post("/auth/logout", headers={"Origin": "https://app.demo.invalid"})
+    assert logout.status_code == 204
+    assert authenticate_session(env.runtime, token) is None
+    assert client.get("/auth/session").status_code == 401
+
+
+def test_http_callback_replay_with_copied_binding_does_not_create_second_session(
+    isolated_runtime,
+    auth_http_config,
+    auth_http_client,
+    monkeypatch,
+    demo_login_signing_key,
+):
+    env, config, client = isolated_runtime, auth_http_config, auth_http_client
+    start = http_begin(client)
+    calls = fake_login_provider(monkeypatch, config, start, demo_login_signing_key)
+    first = http_complete(client, start, config)
+    assert first.cookies[SESSION_COOKIE]
+    second = client.get(
+        "/auth/callback?" + login_query(start, config),
+        headers={"Cookie": f"{LOGIN_COOKIE}={start.browser_binding}"},
+    )
+    assert second.headers["location"] == "https://app.demo.invalid/auth/failed"
+    assert SESSION_COOKIE not in second.cookies
+    assert len(calls) == 2
+    with Session(env.owner) as s:
+        assert s.scalar(sa.select(sa.func.count()).select_from(AuthSession)) == 1
+
+
+def test_http_live_membership_not_implicitly_granted_at_login(
+    isolated_runtime,
+    auth_http_config,
+    auth_http_client,
+    monkeypatch,
+    demo_login_signing_key,
+):
+    env, config, client = isolated_runtime, auth_http_config, auth_http_client
+    with env.owner.begin() as conn:
+        conn.execute(
+            sa.update(Membership)
+            .where(Membership.user_id == env.ids.marta)
+            .values(status="suspended")
+        )
+    start = http_begin(client)
+    fake_login_provider(monkeypatch, config, start, demo_login_signing_key)
+    response = http_complete(client, start, config)
+    identity = authenticate_session(env.runtime, response.cookies[SESSION_COOKIE])
+    assert identity == env.ids.marta
+    with (
+        pytest.raises(PermissionError, match="No active company membership"),
+        tenant_session(env.runtime, user_id=identity, company_id=env.ids.a),
+    ):
+        pytest.fail("A login was incorrectly treated as business permission.")
+
+
+def test_http_disabled_session_rejected_even_with_cookie(
+    isolated_runtime,
+    auth_http_config,
+    auth_http_client,
+    monkeypatch,
+    demo_login_signing_key,
+):
+    env, config, client = isolated_runtime, auth_http_config, auth_http_client
+    start = http_begin(client)
+    fake_login_provider(monkeypatch, config, start, demo_login_signing_key)
+    response = http_complete(client, start, config)
+    token = response.cookies[SESSION_COOKIE]
+    with env.owner.begin() as conn:
+        conn.execute(
+            sa.update(User).where(User.id == env.ids.marta).values(active=False)
+        )
+    rejected = client.get("/auth/session")
+    assert rejected.status_code == 401
+    assert SESSION_COOKIE in rejected.headers["set-cookie"]
+    with env.owner.begin() as conn:
+        conn.execute(
+            sa.update(User).where(User.id == env.ids.marta).values(active=True)
+        )
+    assert (
+        client.get(
+            "/auth/session", headers={"Cookie": f"{SESSION_COOKIE}={token}"}
+        ).status_code
+        == 401
+    )
+
+
+def test_http_relogin_revokes_previous_real_session(
+    isolated_runtime,
+    auth_http_config,
+    auth_http_client,
+    monkeypatch,
+    demo_login_signing_key,
+):
+    env, config, client = isolated_runtime, auth_http_config, auth_http_client
+    tokens = []
+    for _ in range(2):
+        start = http_begin(client)
+        fake_login_provider(monkeypatch, config, start, demo_login_signing_key)
+        response = http_complete(client, start, config)
+        tokens.append(response.cookies[SESSION_COOKIE])
+    first, second = tokens
+    assert first != second
+    assert authenticate_session(env.runtime, first) is None
+    assert authenticate_session(env.runtime, second) == env.ids.marta
+
+
+def test_auth_factory_refuses_missing_configuration(monkeypatch):
+    for name in provider._ENV_FIELDS.values():
+        monkeypatch.delenv(name, raising=False)
+    with pytest.raises(RuntimeError, match="needs OIDC configuration"):
+        create_auth_app()
+
+
+def test_auth_factory_refuses_owner_credential_at_startup(
+    isolated_runtime, auth_http_config, monkeypatch
+):
+    configure_auth_http(monkeypatch, isolated_runtime, auth_http_config, owner=True)
+    with (
+        pytest.raises(RuntimeError, match="failed startup validation"),
+        TestClient(create_auth_app()),
+    ):
+        pytest.fail("Authentication app accepted owner credentials.")
+
+
+def test_auth_factory_does_not_fall_back_to_owner_url(
+    isolated_runtime, auth_http_config, monkeypatch
+):
+    configure_auth_http(monkeypatch, isolated_runtime, auth_http_config)
+    monkeypatch.delenv("EPOREDIA_RUNTIME_DATABASE_URL")
+    monkeypatch.setenv(
+        "EPOREDIA_DATABASE_URL",
+        isolated_runtime.owner.url.render_as_string(hide_password=False),
+    )
+    with pytest.raises(RuntimeError, match="runtime configuration is invalid"):
+        create_auth_app()
+
+
+def test_auth_factory_refuses_missing_procedure_grant(
+    isolated_runtime, auth_http_config, monkeypatch
+):
+    env = isolated_runtime
+    configure_auth_http(monkeypatch, env, auth_http_config)
+    with env.owner.begin() as conn:
+        login = conn.dialect.identifier_preparer.quote_identifier(
+            env.runtime.url.username
+        )
+        conn.exec_driver_sql(
+            f"REVOKE EXECUTE ON FUNCTION auth_touch_session(bytea) FROM {login}"
+        )
+    with (
+        pytest.raises(RuntimeError, match="failed startup validation"),
+        TestClient(create_auth_app()),
+    ):
+        pytest.fail("Authentication app accepted an incomplete runtime grant.")

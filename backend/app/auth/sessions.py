@@ -31,6 +31,14 @@ class PendingLogin:
 
 
 @dataclass(frozen=True, slots=True, repr=False)
+class LoginStart:
+    """Trusted authorization URL and separate private browser binding."""
+
+    authorization_url: str
+    browser_binding: str
+
+
+@dataclass(frozen=True, slots=True, repr=False)
 class SessionCredential:
     """One opaque server-issued credential, intended for a secure cookie."""
 

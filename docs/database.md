@@ -247,6 +247,9 @@ reactivation rotates the authentication revision; changing display language
 does not. Membership revisions remain separate and continue to determine
 company authorization. The private tables store secret digests, timing
 metadata and short-lived callback values. They are not document storage.
-No HTTP route calls the new functions yet. Before deployment, complete
-provider integration, cookie protections, authorization, expiration cleanup,
-rate limits, secret-handling and audit controls.
+The opt-in authentication-only HTTP service now calls these functions
+through the dedicated runtime; it includes startup privilege checks.
+Existing AI, document and business routes are not protected by this service.
+Before deployment, complete real provider and HTTPS proxy integration,
+browser validation, resource authorization, expiration cleanup, rate
+limits, secret-handling and audit controls.
