@@ -1,25 +1,33 @@
 """Opt-in integration suite. Run python -m pytest -q tests/postgres_checks.py."""
 
+import time
 from base64 import urlsafe_b64encode
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from hashlib import sha256
 from pathlib import Path
 from threading import Barrier
 from types import SimpleNamespace
+from urllib.parse import parse_qs, urlencode, urlsplit
 from uuid import uuid4
 
+import jwt
 import pytest
 import sqlalchemy as sa
 from alembic import command
 from alembic.config import Config
+from cryptography.hazmat.primitives.asymmetric import rsa
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 
+from backend.app.auth import provider
 from backend.app.auth.oidc import VerifiedIdentity
+from backend.app.auth.provider import LoginError, ProviderConfig, ProviderError
 from backend.app.auth.sessions import new_secret, secret_digest
 from backend.app.db.authorization import authorized_action_revision
 from backend.app.db.connection import database_url
 from backend.app.db.identities import resolve_verified_user
+from backend.app.db.login import complete_login, start_login
 from backend.app.db.memberships import active_membership_revision
 from backend.app.db.models import (
     AuthSession,
@@ -1575,3 +1583,306 @@ def test_authentication_operations_reject_owner(isolated_runtime):
     for call in calls:
         with pytest.raises(RuntimeError, match="Unsafe|row security|read only"):
             call()
+
+
+@pytest.fixture(scope="module")
+def demo_login_signing_key():
+    return rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+
+@pytest.fixture
+def login_config():
+    return ProviderConfig(
+        issuer="https://demo.invalid",
+        authorization_endpoint="https://demo.invalid/auth",
+        token_endpoint="https://demo.invalid/token",
+        jwks_uri="https://demo.invalid/keys",
+        redirect_uri="https://app.demo.invalid/api/auth/callback",
+        client_id="eporedia-test",
+        client_secret="disposable-test-secret-only",
+    )
+
+
+def fake_login_provider(
+    monkeypatch, config, start, signing_key, *, claims_overrides=None, outage=False
+):
+    """Simulate a provider transport while running real verification and PostgreSQL."""
+    params = parse_qs(urlsplit(start.authorization_url).query)
+    now = int(time.time())
+    claims = {
+        "iss": config.issuer,
+        "sub": "Marta",
+        "aud": config.client_id,
+        "iat": now,
+        "exp": now + 300,
+        "nonce": params["nonce"][0],
+    } | (claims_overrides or {})
+    key = jwt.algorithms.RSAAlgorithm.to_jwk(signing_key.public_key(), as_dict=True)
+    key.update(kid="test-key", alg="RS256", use="sig")
+    token = jwt.encode(
+        claims, signing_key, algorithm="RS256", headers={"kid": "test-key"}
+    )
+    calls = []
+
+    def request_json(request, *, media_types):
+        calls.append(request)
+        if outage:
+            raise ProviderError("Identity provider request failed.")
+        if request.full_url == config.token_endpoint:
+            form = parse_qs(request.data.decode("ascii"))
+            verifier = form["code_verifier"][0]
+            challenge = (
+                urlsafe_b64encode(sha256(verifier.encode("ascii")).digest())
+                .rstrip(b"=")
+                .decode("ascii")
+            )
+            assert challenge == params["code_challenge"][0]
+            assert form == {
+                "grant_type": ["authorization_code"],
+                "code": ["provider-code"],
+                "redirect_uri": [config.redirect_uri],
+                "code_verifier": [verifier],
+            }
+            return {
+                "id_token": token,
+                "access_token": "not-an-app-session",
+                "token_type": "Bearer",
+            }
+        assert request.full_url == config.jwks_uri
+        return {"keys": [key]}
+
+    monkeypatch.setattr(provider, "_request_json", request_json)
+    return calls
+
+
+def login_query(start, config, **overrides):
+    args = {
+        "state": parse_qs(urlsplit(start.authorization_url).query)["state"][0],
+        "iss": config.issuer,
+        "code": "provider-code",
+    } | overrides
+    return urlencode(args)
+
+
+def assert_no_issued_sessions(env):
+    with Session(env.owner) as s:
+        assert s.scalar(sa.select(sa.func.count()).select_from(AuthSession)) == 0
+
+
+def test_complete_oidc_flow_from_attempt_to_session(
+    isolated_runtime, login_config, monkeypatch, demo_login_signing_key
+):
+    env, config = isolated_runtime, login_config
+    start = start_login(env.runtime, config)
+    calls = fake_login_provider(monkeypatch, config, start, demo_login_signing_key)
+    query = login_query(start, config)
+    credential = complete_login(
+        env.runtime, config, raw_query=query, browser_binding=start.browser_binding
+    )
+    assert [call.full_url for call in calls] == [config.token_endpoint, config.jwks_uri]
+    assert authenticate_session(env.runtime, credential.token) == env.ids.marta
+    assert authenticate_session(env.runtime, "not-an-app-session") is None
+    with Session(env.owner) as s:
+        assert s.scalar(sa.select(sa.func.count()).select_from(LoginAttempt)) == 0
+        row = s.scalars(sa.select(AuthSession)).one()
+        assert row.token_hash == secret_digest(credential.token)
+        assert row.user_id == env.ids.marta
+    with pytest.raises(LoginError):
+        complete_login(
+            env.runtime, config, raw_query=query, browser_binding=start.browser_binding
+        )
+    assert len(calls) == 2
+
+
+def test_callback_without_correct_browser_binding_never_exchanges_code(
+    isolated_runtime, login_config, monkeypatch, demo_login_signing_key
+):
+    env, config = isolated_runtime, login_config
+    start = start_login(env.runtime, config)
+    calls = fake_login_provider(monkeypatch, config, start, demo_login_signing_key)
+    query = login_query(start, config)
+    with pytest.raises(LoginError):
+        complete_login(
+            env.runtime, config, raw_query=query, browser_binding=new_secret()
+        )
+    assert not calls
+    assert_no_issued_sessions(env)
+    credential = complete_login(
+        env.runtime, config, raw_query=query, browser_binding=start.browser_binding
+    )
+    assert authenticate_session(env.runtime, credential.token) == env.ids.marta
+
+
+def test_callback_with_unknown_state_never_exchanges_code(
+    isolated_runtime, login_config, monkeypatch, demo_login_signing_key
+):
+    env, config = isolated_runtime, login_config
+    start = start_login(env.runtime, config)
+    calls = fake_login_provider(monkeypatch, config, start, demo_login_signing_key)
+    with pytest.raises(LoginError):
+        complete_login(
+            env.runtime,
+            config,
+            raw_query=login_query(start, config, state=new_secret()),
+            browser_binding=start.browser_binding,
+        )
+    assert not calls
+    assert_no_issued_sessions(env)
+
+
+def test_wrong_callback_issuer_consumes_attempt_without_exchange(
+    isolated_runtime, login_config, monkeypatch, demo_login_signing_key
+):
+    env, config = isolated_runtime, login_config
+    start = start_login(env.runtime, config)
+    calls = fake_login_provider(monkeypatch, config, start, demo_login_signing_key)
+    for query in (
+        login_query(start, config, iss="https://other.invalid"),
+        login_query(start, config),
+    ):
+        with pytest.raises(LoginError):
+            complete_login(
+                env.runtime,
+                config,
+                raw_query=query,
+                browser_binding=start.browser_binding,
+            )
+    assert not calls
+    assert_no_issued_sessions(env)
+
+
+def test_provider_denial_consumes_attempt_without_exposing_error(
+    isolated_runtime, login_config, monkeypatch, demo_login_signing_key
+):
+    env, config = isolated_runtime, login_config
+    start = start_login(env.runtime, config)
+    calls = fake_login_provider(monkeypatch, config, start, demo_login_signing_key)
+    params = parse_qs(urlsplit(start.authorization_url).query)
+    error_query = urlencode(
+        {
+            "state": params["state"][0],
+            "error": "access_denied",
+            "error_description": "private",
+        }
+    )
+    for query in (error_query, login_query(start, config)):
+        with pytest.raises(LoginError, match="Login failed"):
+            complete_login(
+                env.runtime,
+                config,
+                raw_query=query,
+                browser_binding=start.browser_binding,
+            )
+    assert not calls
+    assert_no_issued_sessions(env)
+
+
+@pytest.mark.parametrize(
+    "claims_overrides",
+    [
+        {"nonce": "incorrect"},
+        {"aud": "incorrect-client"},
+        {"iss": "https://other.invalid"},
+        {"sub": "Unknown"},
+        {"sub": "marta"},
+    ],
+)
+def test_invalid_or_unregistered_identity_never_issues_session(
+    isolated_runtime,
+    login_config,
+    monkeypatch,
+    demo_login_signing_key,
+    claims_overrides,
+):
+    env, config = isolated_runtime, login_config
+    start = start_login(env.runtime, config)
+    calls = fake_login_provider(
+        monkeypatch,
+        config,
+        start,
+        demo_login_signing_key,
+        claims_overrides=claims_overrides,
+    )
+    query = login_query(start, config)
+    for _ in range(2):
+        with pytest.raises(LoginError, match="Login failed"):
+            complete_login(
+                env.runtime,
+                config,
+                raw_query=query,
+                browser_binding=start.browser_binding,
+            )
+    assert len(calls) == 2
+    assert_no_issued_sessions(env)
+
+
+def test_disabled_identity_cannot_complete_login(
+    isolated_runtime, login_config, monkeypatch, demo_login_signing_key
+):
+    env, config = isolated_runtime, login_config
+    start = start_login(env.runtime, config)
+    fake_login_provider(monkeypatch, config, start, demo_login_signing_key)
+    with env.owner.begin() as conn:
+        conn.execute(
+            sa.update(User).where(User.id == env.ids.marta).values(active=False)
+        )
+    with pytest.raises(LoginError):
+        complete_login(
+            env.runtime,
+            config,
+            raw_query=login_query(start, config),
+            browser_binding=start.browser_binding,
+        )
+    assert_no_issued_sessions(env)
+
+
+def test_provider_outage_requires_fresh_login_attempt(
+    isolated_runtime, login_config, monkeypatch, demo_login_signing_key
+):
+    env, config = isolated_runtime, login_config
+    start = start_login(env.runtime, config)
+    calls = fake_login_provider(
+        monkeypatch, config, start, demo_login_signing_key, outage=True
+    )
+    for _ in range(2):
+        with pytest.raises(LoginError, match="Login failed"):
+            complete_login(
+                env.runtime,
+                config,
+                raw_query=login_query(start, config),
+                browser_binding=start.browser_binding,
+            )
+    assert len(calls) == 1
+    assert_no_issued_sessions(env)
+    new_start = start_login(env.runtime, config)
+    fake_login_provider(monkeypatch, config, new_start, demo_login_signing_key)
+    credential = complete_login(
+        env.runtime,
+        config,
+        raw_query=login_query(new_start, config),
+        browser_binding=new_start.browser_binding,
+    )
+    assert authenticate_session(env.runtime, credential.token) == env.ids.marta
+
+
+def test_expired_callback_never_contacts_provider(
+    isolated_runtime, login_config, monkeypatch, demo_login_signing_key
+):
+    env, config = isolated_runtime, login_config
+    start = start_login(env.runtime, config)
+    calls = fake_login_provider(monkeypatch, config, start, demo_login_signing_key)
+    with env.owner.begin() as conn:
+        conn.execute(sa.text("""
+            UPDATE auth_login_attempts
+            SET created_at = now() - interval '6 minutes',
+                expires_at = now() - interval '1 minute'
+        """))
+    with pytest.raises(LoginError):
+        complete_login(
+            env.runtime,
+            config,
+            raw_query=login_query(start, config),
+            browser_binding=start.browser_binding,
+        )
+    assert not calls
+    assert_no_issued_sessions(env)

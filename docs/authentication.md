@@ -1,9 +1,10 @@
-# Authentication foundation — Phase 6.39A–B
+# Authentication foundation — Phase 6.39A–C
 
 This step implements offline, server-side verification of OpenID Connect
 ID tokens, exact identity resolution, single-use login attempts and
-revocable server-side identity sessions in PostgreSQL. It does not expose
-login routes, deliver browser cookies, or protect existing HTTP endpoints yet.
+revocable server-side identity sessions in PostgreSQL, and an internal
+provider code-flow integration. It does not expose login routes, deliver
+browser cookies, or protect existing HTTP endpoints yet.
 Use synthetic development data only.
 
 ## Deployment direction
@@ -146,12 +147,91 @@ by this migration; no credentials should ever be logged. Limit pending
 attempts and avoid session secrets in error reports. No live credentials
 or provider tokens are required for these tests.
 
+## Phase 6.39C — Provider configuration and code exchange
+
+The provider client is intentionally limited to one trusted confidential
+OIDC client per deployment. It loads these server environment variables:
+
+| Variable | Purpose |
+| --- | --- |
+| `EPOREDIA_OIDC_ISSUER` | Exact issuer identifier |
+| `EPOREDIA_OIDC_AUTHORIZATION_ENDPOINT` | Authorization endpoint |
+| `EPOREDIA_OIDC_TOKEN_ENDPOINT` | Token endpoint |
+| `EPOREDIA_OIDC_JWKS_URI` | Provider signing-key endpoint |
+| `EPOREDIA_OIDC_REDIRECT_URI` | Exact registered application HTTPS callback |
+| `EPOREDIA_OIDC_CLIENT_ID` | Confidential client identifier |
+| `EPOREDIA_OIDC_CLIENT_SECRET` | Confidential client secret |
+
+All unset means the configuration helper returns None. Any partial,
+empty or invalid configuration fails closed. Configure all URLs with
+HTTPS, without user information, query parameters or fragments. The
+provider endpoints must be distinct and share the issuer HTTPS origin
+(host and effective port); the application callback may have its own
+origin. This deliberately narrow profile does not perform dynamic provider
+discovery. The operator must verify the endpoint metadata and certificate
+trust before configuring them. Keep the configuration stable for pending
+attempts; purge attempts and review existing sessions when rotating client
+or issuer settings. Multiple providers, delegated endpoint hosts, IPv6
+literal origins and HTTP development callbacks are not part of this profile.
+
+The authorization request uses the configured exact redirect URI, the
+openid scope, response type code, query response mode, a fresh state,
+nonce and PKCE S256 challenge. The verifier and client secret are never
+sent in the browser authorization request. Do not allow arbitrary return
+URLs, client-selected providers, request-derived callback origins,
+automatic account creation or provider roles as permission grants.
+
+`backend.app.db.login.start_login` commits the pending attempt and returns
+the authorization URL and separate browser binding. The upcoming HTTP
+layer must set a dedicated protected cookie for that binding. It must not
+return the binding through JSON or append it to the authorization URL.
+
+`complete_login` parses the bounded raw callback query, rejects duplicate
+parameters and ambiguous code/error responses, and consumes the matching
+unexpired attempt using the cookie binding. Successful responses require
+the OAuth authorization response issuer parameter (RFC 9207) to match the
+configured issuer exactly. Choose and test a provider with that support.
+A provider-denied, wrong-issuer or failed token exchange after consumption
+requires a new attempt. Invalid state, invalid browser binding or expired
+attempt never results in a code exchange. The actual HTTP route must avoid
+query-string logging, URL leakage, and exposing provider error details.
+
+The client then posts the code, exact redirect URI and recovered PKCE
+verifier to the configured token endpoint using client_secret_basic.
+It fetches a fresh public key set only from the configured JWKS URL,
+performs the Phase 6.39A ID-token checks with the recovered nonce,
+and issues a fresh application session only for the pre-enrolled active
+identity. The unused provider access and refresh tokens are not passed
+to the browser, persisted or used as EporedIA credentials. A fresh key-set
+request handles normal key rotation without a stale fallback.
+
+Outbound transport uses normal certificate and hostname verification,
+no redirects, no ambient HTTP proxies, an eight-second socket timeout
+and a 128 KiB response bound. Only the expected JSON media types and
+unique JSON fields are accepted. Provider error details and bodies are
+not returned to the caller. The socket timeout is not a complete request
+deadline: before exposing the service, enforce an end-to-end deadline,
+concurrency/rate limits and a trusted network/egress policy. Internal
+provider hostnames and private trust roots may be appropriate for local
+installations; do not disable certificate validation.
+
+The integration tests use locally generated synthetic signed tokens and
+real isolated PostgreSQL schemas. Separate loopback HTTPS tests exercise
+certificate trust and refusal to re-post a code on redirect. They do not
+prove compatibility with a deployed identity provider. The provider has
+not been selected, installed, or configured; no login endpoints have been
+mounted. Cookie handling, login UI, provider-side logout, authentication
+dependencies, resource-level authorization, full-stack tests and security
+review remain necessary before using real business data.
+
 ## Next steps before enabling access
 
-- Configure a trusted provider, exact issuer and client, allowlisted
-  redirect URI, TLS discovery and token exchange with safe key rotation.
-- Integrate the callback with the committed login attempt, browser binding,
-  safe provider exchange, nonce verification and session issuance.
+- Select and provision a trusted provider with a confidential client,
+  exact registered redirect, RFC 9207 issuer support, RS256 and PKCE S256.
+  Verify provider metadata, credentials, certificate trust and key rotation.
+- Mount the opt-in HTTP login and callback routes, connect them to the
+  committed attempt and real provider integration, and deliver secure
+  browser cookies without exposing session credentials.
 - Add secure cookie transport, logout, CSRF defenses, bounded expiry cleanup,
   rate limits, provider-side revocation, recovery and audit. Rotate session
   identifiers at authentication and future privilege/context transitions.
@@ -170,7 +250,7 @@ Install the pinned dependencies from requirements.txt and
 requirements-dev.txt. Run:
 
 ```bash
-python -m pytest -q tests/test_oidc.py tests/test_auth_sessions.py
+python -m pytest -q tests/test_oidc.py tests/test_auth_sessions.py tests/test_oidc_provider.py
 bash scripts/dev_database.sh
 ```
 
@@ -179,8 +259,10 @@ The PostgreSQL suite uses real owner/runtime logins in disposable schemas.
 No provider credentials, external provider or production identity data
 are needed. The suite now checks concurrent consumption, idle and absolute
 expiry, revocation, disabled/reactivated users, denied credential-table
-access and live membership checks. Browser callback and cookie security,
-provider integration and full-stack authorization still require tests.
+access and live membership checks. The code-flow tests also exercise authentic signatures, bound callback
+consumption, provider failure, and local TLS. Browser callback and cookie
+security, live provider compatibility and full-stack authorization still
+require tests.
 
 ## References
 
@@ -190,3 +272,5 @@ provider integration and full-stack authorization still require tests.
 - [PyJWT usage](https://pyjwt.readthedocs.io/en/latest/usage.html)
 - [OWASP Session Management Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html)
 - [PostgreSQL CREATE FUNCTION security guidance](https://www.postgresql.org/docs/16/sql-createfunction.html)
+- [OAuth 2.0 Security Best Current Practice — RFC 9700](https://www.rfc-editor.org/rfc/rfc9700.html)
+- [OAuth Authorization Server Issuer Identification — RFC 9207](https://www.rfc-editor.org/rfc/rfc9207)

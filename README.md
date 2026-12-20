@@ -635,7 +635,8 @@ python -m pytest -v
 | RAG API | 14 |
 | OIDC identity verification | 61 |
 | Authentication session management | 14 |
-| Total | 303 |
+| OIDC provider integration | 70 |
+| Total | 373 |
 
 Tests cover:
 
@@ -997,6 +998,7 @@ German and Portuguese.
 - [x] PostgreSQL row-level security for tenant metadata
 - [x] OpenID Connect identity verification and secure user mapping
 - [x] Persistent single-use login attempts and revocable server-side sessions
+- [x] OIDC authorization code flow and secure provider integration
 - [x] Restricted database runtime role and transaction-scoped tenant context
 - [x] Continuous integration
 - [x] Frontend automated testing infrastructure
