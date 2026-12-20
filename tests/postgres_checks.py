@@ -1,13 +1,14 @@
 """Opt-in integration suite. Run python -m pytest -q tests/postgres_checks.py."""
 
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 import sqlalchemy as sa
 from alembic import command
 from alembic.config import Config
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.app.db.authorization import authorized_action_revision
@@ -22,6 +23,12 @@ from backend.app.db.models import (
     RolePermission,
     Site,
     User,
+)
+from backend.app.db.runtime import (
+    TENANT_TABLES,
+    grant_runtime_reads,
+    tenant_session,
+    verify_runtime,
 )
 
 
@@ -688,3 +695,416 @@ def test_role_names_unique_only_within_company(session, access_data):
     with pytest.raises(IntegrityError) as exc:
         session.flush()
     assert exc.value.orig.diag.constraint_name == "uq_roles_company_name"
+
+
+@pytest.fixture
+def isolated_runtime():
+    """Committed, disposable schema accessed by two real PostgreSQL logins."""
+    owner_url = database_url("EPOREDIA_TEST_DATABASE_URL")
+    runtime_url = database_url("EPOREDIA_TEST_RUNTIME_DATABASE_URL")
+    if (
+        owner_url.database != "eporedia_test"
+        or runtime_url.database != "eporedia_test"
+        or (owner_url.host, owner_url.port) != (runtime_url.host, runtime_url.port)
+        or runtime_url.username == owner_url.username
+        or not runtime_url.username
+    ):
+        pytest.fail(
+            "Use distinct owner and runtime logins in the dedicated test database."
+        )
+
+    schema = "rls_" + uuid4().hex
+    owner = sa.create_engine(
+        owner_url, hide_parameters=True, poolclass=sa.pool.NullPool
+    )
+    runtime = sa.create_engine(
+        runtime_url,
+        hide_parameters=True,
+        pool_size=1,
+        max_overflow=0,
+        connect_args={"options": f"-c search_path={schema}"},
+    )
+    scoped_owner = sa.create_engine(
+        owner_url,
+        hide_parameters=True,
+        poolclass=sa.pool.NullPool,
+        connect_args={"options": f"-c search_path={schema}"},
+    )
+    try:
+        with owner.begin() as conn:
+            assert conn.scalar(sa.text("SELECT current_database()")) == "eporedia_test"
+            conn.execute(sa.schema.CreateSchema(schema))
+            conn.exec_driver_sql(f'SET LOCAL search_path TO "{schema}"')
+            cfg = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+            cfg.attributes["connection"] = conn
+            command.upgrade(cfg, "head")
+            grant_runtime_reads(conn, schema=schema, role=runtime_url.username)
+            with (
+                Session(conn, join_transaction_mode="create_savepoint") as s,
+                s.begin(),
+            ):
+                a, b = Company(name="Alfa"), Company(name="Beta")
+                marta, luca = demo_user(), demo_user(name="Luca", subject="Luca")
+                s.add_all([a, b, marta, luca])
+                s.flush()
+                s.add_all(
+                    [
+                        Membership(company_id=a.id, user_id=marta.id, status="active"),
+                        Membership(company_id=b.id, user_id=marta.id, status="active"),
+                        Membership(company_id=a.id, user_id=luca.id, status="active"),
+                    ]
+                )
+                ivrea = Site(company_id=a.id, name="Ivrea", code="IV")
+                turin = Site(company_id=a.id, name="Turin", code="TO")
+                pola = Site(company_id=b.id, name="Pola", code="PU")
+                reader = Role(company_id=a.id, name="Reader")
+                mover = Role(company_id=a.id, name="Mover")
+                reviewer = Role(company_id=b.id, name="Reviewer")
+                unrelated = Role(company_id=a.id, name="Luca only")
+                s.add_all([ivrea, turin, pola, reader, mover, reviewer, unrelated])
+                s.flush()
+                grant_permission(s, reader, "inventory.read")
+                grant_permission(s, mover, "inventory.move")
+                grant_permission(s, reviewer, "reports.accounting.read")
+                grant_permission(s, unrelated, "sales.edit")
+                assign_role(s, marta, reader)
+                assign_role(s, marta, mover, ivrea)
+                assign_role(s, marta, reviewer)
+                assign_role(s, luca, unrelated)
+                ids = SimpleNamespace(
+                    a=a.id,
+                    b=b.id,
+                    marta=marta.id,
+                    luca=luca.id,
+                    ivrea=ivrea.id,
+                    turin=turin.id,
+                    pola=pola.id,
+                    reader=reader.id,
+                    mover=mover.id,
+                    reviewer=reviewer.id,
+                    unrelated=unrelated.id,
+                )
+        yield SimpleNamespace(
+            runtime=runtime,
+            owner=scoped_owner,
+            ids=ids,
+            owner_role=owner_url.username,
+        )
+    finally:
+        runtime.dispose()
+        scoped_owner.dispose()
+        with owner.begin() as conn:
+            conn.execute(sa.schema.DropSchema(schema, cascade=True, if_exists=True))
+        owner.dispose()
+
+
+def visible_ids(session, model):
+    return set(session.scalars(sa.select(model.id)))
+
+
+def test_runtime_connection_is_real_distinct_login(isolated_runtime):
+    env = isolated_runtime
+    with Session(env.runtime) as s:
+        verify_runtime(s)
+        login = s.scalar(sa.text("SELECT session_user"))
+        assert login != env.owner_role
+        assert s.scalar(sa.text("SELECT current_user")) == login
+
+
+def test_unfiltered_queries_are_tenant_and_user_scoped(isolated_runtime):
+    env, ids = isolated_runtime, isolated_runtime.ids
+    with tenant_session(env.runtime, user_id=ids.marta, company_id=ids.a) as s:
+        assert visible_ids(s, Company) == {ids.a}
+        assert visible_ids(s, User) == {ids.marta}
+        assert visible_ids(s, Site) == {ids.ivrea, ids.turin}
+        assert visible_ids(s, Role) == {ids.reader, ids.mover}
+        assert {
+            (row.company_id, row.user_id) for row in s.scalars(sa.select(Membership))
+        } == {(ids.a, ids.marta)}
+        assert set(s.scalars(sa.select(RoleAssignment.role_id))) == {
+            ids.reader,
+            ids.mover,
+        }
+        assert set(s.scalars(sa.select(RolePermission.permission_code))) == {
+            "inventory.read",
+            "inventory.move",
+        }
+        assert s.get(Company, ids.b) is None
+        assert s.get(Site, ids.pola) is None
+        assert s.get(User, ids.luca) is None
+        assert s.get(Role, ids.reviewer) is None
+        assert s.get(Role, ids.unrelated) is None
+
+
+def test_switch_company_does_not_inherit_grants(isolated_runtime):
+    env, ids = isolated_runtime, isolated_runtime.ids
+    with tenant_session(env.runtime, user_id=ids.marta, company_id=ids.b) as s:
+        assert visible_ids(s, Company) == {ids.b}
+        assert visible_ids(s, Site) == {ids.pola}
+        assert visible_ids(s, Role) == {ids.reviewer}
+        assert set(s.scalars(sa.select(RolePermission.permission_code))) == {
+            "reports.accounting.read"
+        }
+        assert not authorized_action_revision(
+            s,
+            user_id=ids.marta,
+            company_id=ids.a,
+            scope="site",
+            site_id=ids.ivrea,
+            permission="inventory.move",
+        )
+        assert authorized_action_revision(
+            s,
+            user_id=ids.marta,
+            company_id=ids.b,
+            scope="site",
+            site_id=ids.pola,
+            permission="reports.accounting.read",
+        )
+
+
+@pytest.mark.parametrize("outcome", ["commit", "rollback", "denied"])
+def test_pool_reuse_never_keeps_tenant_context(isolated_runtime, outcome):
+    env, ids = isolated_runtime, isolated_runtime.ids
+    with Session(env.runtime) as s:
+        pid = s.scalar(sa.text("SELECT pg_backend_pid()"))
+        for table in TENANT_TABLES:
+            assert s.scalar(sa.text(f"SELECT count(*) FROM {table}")) == 0
+
+    if outcome == "commit":
+        with tenant_session(env.runtime, user_id=ids.marta, company_id=ids.a) as s:
+            assert visible_ids(s, Company) == {ids.a}
+    elif outcome == "rollback":
+        with (
+            pytest.raises(ValueError, match="deliberate"),
+            tenant_session(env.runtime, user_id=ids.marta, company_id=ids.a) as s,
+        ):
+            assert visible_ids(s, Company) == {ids.a}
+            raise ValueError("deliberate")
+    else:
+        with (
+            pytest.raises(PermissionError),
+            tenant_session(env.runtime, user_id=ids.luca, company_id=ids.b),
+        ):
+            pytest.fail("Unauthorized context was accepted.")
+
+    with Session(env.runtime) as s:
+        assert s.scalar(sa.text("SELECT pg_backend_pid()")) == pid
+        for table in TENANT_TABLES:
+            assert s.scalar(sa.text(f"SELECT count(*) FROM {table}")) == 0
+        # The global catalog contains action codes, not tenant data.
+        assert s.scalar(sa.select(sa.func.count()).select_from(Permission)) > 0
+
+    with tenant_session(env.runtime, user_id=ids.luca, company_id=ids.a) as s:
+        assert s.scalar(sa.text("SELECT pg_backend_pid()")) == pid
+        assert visible_ids(s, User) == {ids.luca}
+        assert visible_ids(s, Role) == {ids.unrelated}
+
+
+@pytest.mark.parametrize("missing", ["user", "company"])
+def test_partial_context_has_no_tenant_rows(isolated_runtime, missing):
+    env, ids = isolated_runtime, isolated_runtime.ids
+    with Session(env.runtime) as s:
+        key, value = (
+            ("eporedia.company_id", ids.a)
+            if missing == "user"
+            else ("eporedia.user_id", ids.marta)
+        )
+        s.execute(
+            sa.text("SELECT set_config(:key, :value, true)"),
+            {"key": key, "value": str(value)},
+        )
+        for table in TENANT_TABLES:
+            assert s.scalar(sa.text(f"SELECT count(*) FROM {table}")) == 0
+
+
+@pytest.mark.parametrize("inactive", ["membership", "user", "company"])
+def test_inactive_context_rejected_and_business_metadata_hidden(
+    isolated_runtime, inactive
+):
+    env, ids = isolated_runtime, isolated_runtime.ids
+    with env.owner.begin() as conn:
+        if inactive == "membership":
+            conn.execute(
+                sa.update(Membership)
+                .where(Membership.company_id == ids.a, Membership.user_id == ids.marta)
+                .values(status="suspended")
+            )
+        elif inactive == "user":
+            conn.execute(
+                sa.update(User).where(User.id == ids.marta).values(active=False)
+            )
+        else:
+            conn.execute(
+                sa.update(Company).where(Company.id == ids.a).values(active=False)
+            )
+    with (
+        pytest.raises(PermissionError),
+        tenant_session(env.runtime, user_id=ids.marta, company_id=ids.a),
+    ):
+        pytest.fail("Inactive context was accepted.")
+    # Check row policies directly, without the application helper.
+    with Session(env.runtime) as s:
+        s.execute(
+            sa.text("""
+            SELECT set_config('eporedia.user_id', :user, true),
+                   set_config('eporedia.company_id', :company, true)
+        """),
+            {"user": str(ids.marta), "company": str(ids.a)},
+        )
+        for model in (Company, Site, Role, RoleAssignment, RolePermission):
+            assert s.scalar(sa.select(sa.func.count()).select_from(model)) == 0
+
+
+def test_scoped_permission_decisions_under_runtime_rls(isolated_runtime):
+    env, ids = isolated_runtime, isolated_runtime.ids
+    with tenant_session(env.runtime, user_id=ids.marta, company_id=ids.a) as s:
+        for code, site, expected in (
+            ("inventory.read", ids.ivrea, True),
+            ("inventory.read", ids.turin, True),
+            ("inventory.move", ids.ivrea, True),
+            ("inventory.move", ids.turin, False),
+            ("inventory.move", ids.pola, False),
+            ("sales.edit", ids.ivrea, False),
+        ):
+            assert (
+                bool(
+                    authorized_action_revision(
+                        s,
+                        user_id=ids.marta,
+                        company_id=ids.a,
+                        permission=code,
+                        scope="site",
+                        site_id=site,
+                    )
+                )
+                is expected
+            )
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "INSERT INTO companies (name) VALUES ('Forbidden')",
+        "UPDATE companies SET name='Forbidden'",
+        "DELETE FROM companies",
+        "TRUNCATE companies CASCADE",
+        (
+            "INSERT INTO role_permissions (company_id, role_id, permission_code) "
+            "SELECT company_id, role_id, 'access.manage' FROM role_permissions LIMIT 1"
+        ),
+        "CREATE TABLE forbidden (id integer)",
+        "CREATE SCHEMA forbidden_schema",
+        "CREATE TEMP TABLE forbidden_temp (id integer)",
+    ],
+)
+def test_runtime_cannot_write_or_change_schema(isolated_runtime, sql):
+    env, ids = isolated_runtime, isolated_runtime.ids
+    with (
+        pytest.raises(DBAPIError) as exc,
+        tenant_session(env.runtime, user_id=ids.marta, company_id=ids.a) as s,
+    ):
+        s.execute(sa.text(sql))
+    assert exc.value.orig.sqlstate == "42501"
+
+
+def test_runtime_cannot_assume_owner_role(isolated_runtime):
+    env, ids = isolated_runtime, isolated_runtime.ids
+    with (
+        pytest.raises(DBAPIError) as exc,
+        tenant_session(env.runtime, user_id=ids.marta, company_id=ids.a) as s,
+    ):
+        name = s.get_bind().dialect.identifier_preparer.quote_identifier(env.owner_role)
+        s.execute(sa.text(f"SET ROLE {name}"))
+    assert exc.value.orig.sqlstate == "42501"
+
+
+def test_row_security_off_does_not_reveal_data(isolated_runtime):
+    env, ids = isolated_runtime, isolated_runtime.ids
+    with (
+        pytest.raises(DBAPIError) as exc,
+        tenant_session(env.runtime, user_id=ids.marta, company_id=ids.a) as s,
+    ):
+        s.execute(sa.text("SET LOCAL row_security = off"))
+        s.execute(sa.select(Company.id)).all()
+    assert exc.value.orig.sqlstate == "42501"
+
+
+def test_owner_connection_refused_by_runtime_helper(isolated_runtime):
+    env, ids = isolated_runtime, isolated_runtime.ids
+    with (
+        pytest.raises(RuntimeError, match="Unsafe|row security|read only"),
+        tenant_session(env.owner, user_id=ids.marta, company_id=ids.a),
+    ):
+        pytest.fail("Owner connection was accepted as runtime.")
+
+
+def test_runtime_refuses_existing_session_level_context(isolated_runtime):
+    env, ids = isolated_runtime, isolated_runtime.ids
+    # Deliberately contaminate the pooled session to test detection, not a
+    # permitted application operation.
+    with Session(env.runtime) as s, s.begin():
+        s.execute(
+            sa.text("SELECT set_config('eporedia.company_id', :id, false)"),
+            {"id": str(ids.b)},
+        )
+    with (
+        pytest.raises(RuntimeError, match="Unexpected existing tenant context"),
+        tenant_session(env.runtime, user_id=ids.marta, company_id=ids.a),
+    ):
+        pytest.fail("Contaminated connection was accepted.")
+    with tenant_session(env.runtime, user_id=ids.marta, company_id=ids.a) as s:
+        assert visible_ids(s, Company) == {ids.a}
+
+
+def test_runtime_refuses_disabled_rls_on_any_tenant_table(isolated_runtime):
+    env, ids = isolated_runtime, isolated_runtime.ids
+    with env.owner.begin() as conn:
+        conn.execute(sa.text("ALTER TABLE sites DISABLE ROW LEVEL SECURITY"))
+    with (
+        pytest.raises(RuntimeError, match="Tenant row security is not active"),
+        tenant_session(env.runtime, user_id=ids.marta, company_id=ids.a),
+    ):
+        pytest.fail("A tenant table without RLS was accepted.")
+
+
+def test_runtime_refuses_accidental_write_grant(isolated_runtime):
+    env, ids = isolated_runtime, isolated_runtime.ids
+    with env.owner.begin() as conn:
+        name = conn.dialect.identifier_preparer.quote_identifier(
+            env.runtime.url.username
+        )
+        conn.exec_driver_sql(f"GRANT UPDATE ON companies TO {name}")
+    with (
+        pytest.raises(RuntimeError, match="Runtime access must be read only"),
+        tenant_session(env.runtime, user_id=ids.marta, company_id=ids.a),
+    ):
+        pytest.fail("A runtime login with a write grant was accepted.")
+
+
+def test_malformed_context_cannot_select_tenant(isolated_runtime):
+    env, ids = isolated_runtime, isolated_runtime.ids
+    with Session(env.runtime) as s:
+        s.execute(
+            sa.text("""
+            SELECT set_config('eporedia.user_id', :user, true),
+                   set_config('eporedia.company_id', 'not-a-uuid', true)
+        """),
+            {"user": str(ids.marta)},
+        )
+        with pytest.raises(DBAPIError) as exc:
+            s.execute(sa.select(Company.id)).all()
+        assert exc.value.orig.sqlstate == "22P02"
+
+
+def test_downgrade_refuses_to_remove_policies_with_runtime_grants(isolated_runtime):
+    env, ids = isolated_runtime, isolated_runtime.ids
+    with (
+        pytest.raises(DBAPIError, match="Revoke non-owner grants"),
+        env.owner.begin() as conn,
+    ):
+        cfg = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+        cfg.attributes["connection"] = conn
+        command.downgrade(cfg, "0003")
+    with tenant_session(env.runtime, user_id=ids.marta, company_id=ids.a) as s:
+        assert visible_ids(s, Company) == {ids.a}

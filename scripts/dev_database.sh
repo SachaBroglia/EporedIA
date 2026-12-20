@@ -67,12 +67,55 @@ with psycopg.connect(host="127.0.0.1", port=port, dbname="postgres",
         if not db.execute("SELECT 1 FROM pg_database WHERE datname=%s", (database,)).fetchone():
             db.execute(sql.SQL("CREATE DATABASE {} OWNER {}").format(
                 sql.Identifier(database), sql.Identifier(role)))
-        db.execute(sql.SQL("REVOKE CONNECT ON DATABASE {} FROM PUBLIC").format(
+        db.execute(sql.SQL("REVOKE ALL ON DATABASE {} FROM PUBLIC").format(
             sql.Identifier(database)))
+        runtime = database + "_runtime"
+        runtime_key = state / (runtime + ".key")
+        if not db.execute("SELECT 1 FROM pg_roles WHERE rolname=%s", (runtime,)).fetchone():
+            pwd = secrets.token_urlsafe(32)
+            runtime_key.write_text(pwd)
+            db.execute(sql.SQL(
+                "CREATE ROLE {} LOGIN NOINHERIT NOSUPERUSER NOCREATEDB "
+                "NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD {}"
+            ).format(sql.Identifier(runtime), sql.Literal(pwd)))
+        if not runtime_key.is_file():
+            raise SystemExit("Missing runtime key; inspect the development cluster.")
+        safe = db.execute(
+            """SELECT rolcanlogin AND NOT rolinherit AND NOT rolsuper
+                    AND NOT rolcreatedb AND NOT rolcreaterole
+                    AND NOT rolreplication AND NOT rolbypassrls
+                    AND NOT EXISTS (SELECT 1 FROM pg_auth_members WHERE member = rol.oid)
+               FROM pg_roles AS rol WHERE rolname=%s""",
+            (runtime,),
+        ).fetchone()
+        if safe != (True,):
+            raise SystemExit("Unsafe existing development runtime role.")
+        db.execute(sql.SQL("REVOKE ALL ON DATABASE {} FROM {}").format(
+            sql.Identifier(database), sql.Identifier(runtime)))
+        db.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(
+            sql.Identifier(database), sql.Identifier(runtime)))
 PY
 export EPOREDIA_DATABASE_URL="postgresql+psycopg://eporedia_dev_owner:$(cat "$state/eporedia_dev_owner.key")@127.0.0.1:$port/eporedia_dev"
 export EPOREDIA_TEST_DATABASE_URL="postgresql+psycopg://eporedia_test_owner:$(cat "$state/eporedia_test_owner.key")@127.0.0.1:$port/eporedia_test"
+export EPOREDIA_RUNTIME_DATABASE_URL="postgresql+psycopg://eporedia_dev_runtime:$(cat "$state/eporedia_dev_runtime.key")@127.0.0.1:$port/eporedia_dev"
+export EPOREDIA_TEST_RUNTIME_DATABASE_URL="postgresql+psycopg://eporedia_test_runtime:$(cat "$state/eporedia_test_runtime.key")@127.0.0.1:$port/eporedia_test"
 python -m alembic upgrade head
 python -m alembic current
 python -m alembic check
+python - <<'PY'
+from backend.app.db.connection import migration_engine
+from backend.app.db.runtime import grant_runtime_reads, runtime_engine, verify_runtime
+from sqlalchemy.orm import Session
+
+engine = migration_engine()
+with engine.begin() as conn:
+    grant_runtime_reads(conn, schema="public", role="eporedia_dev_runtime")
+engine.dispose()
+runtime = runtime_engine()
+try:
+    with Session(runtime) as session:
+        verify_runtime(session)
+finally:
+    runtime.dispose()
+PY
 python -m pytest -q tests/postgres_checks.py

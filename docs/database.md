@@ -2,8 +2,9 @@
 
 Migration `0001` creates companies and sites. Migration `0002` adds
 user profiles and independent company memberships. Migration `0003` adds
-company-scoped roles, permission codes and explicit role assignments. The existing web
-application still uses its temporary document index. No HTTP endpoint
+company-scoped roles, permission codes and explicit role assignments.
+Migration `0004` adds read isolation for tenant metadata under separate
+non-owner runtime logins. The existing web application still uses its temporary document index. No HTTP endpoint
 has been connected to these tables. Use fictional data only.
 
 ## Linux and Codespaces
@@ -26,7 +27,9 @@ generated key files private and outside the repository. This development
 storage may disappear on a Codespace rebuild or deletion.
 
 The script uses different local owners for eporedia_dev and eporedia_test.
-Both are schema owners for development only. It applies migrations to
+Both are schema owners for development only. It also creates a distinct
+read-only runtime login for each database, with a separate generated key.
+The runtime logins cannot inherit or assume the owner role. It applies migrations to
 eporedia_dev, checks the Alembic revision and runs the PostgreSQL tests
 in transaction-scoped schemas in eporedia_test. Run it again after a
 restart. Stop just this cluster with the following command.
@@ -40,8 +43,17 @@ bash scripts/dev_database.sh stop
 Alternatively, provision two disposable databases and provide their
 connection URLs in the environment. Keep real credentials out of Git.
 Use EPOREDIA_DATABASE_URL for the migration target and
-EPOREDIA_TEST_DATABASE_URL for the database named eporedia_test.
-The test role must be able to create schemas there.
+EPOREDIA_TEST_DATABASE_URL for its owner connection to the database named
+eporedia_test. Provide EPOREDIA_RUNTIME_DATABASE_URL and
+EPOREDIA_TEST_RUNTIME_DATABASE_URL for separate, non-owner login roles
+in the respective databases. The test owner must be able to create and
+drop disposable schemas and grant reads on their tables. Runtime logins
+must have LOGIN and no role memberships, INHERIT, SUPERUSER, CREATEDB,
+CREATEROLE, REPLICATION or BYPASSRLS. Grant only database CONNECT, with
+no public schema creation or temporary table privileges. Use
+`grant_runtime_reads` as the schema owner after migration to provision
+the eight explicit metadata tables. The development helper performs
+this provisioning automatically; it is not a production installer.
 
 ```bash
 python -m alembic upgrade head
@@ -60,6 +72,9 @@ Run this suite explicitly. The default pytest command covers the
 backend suite separately.
 
 Do not downgrade a database whose contents you need to keep.
+Downgrading to `0003` removes row security policies and refuses to
+proceed while tenant table or column grants to non-owners remain.
+Do not retain runtime access during a downgrade.
 Downgrading to `0002` drops roles, permission codes and assignments.
 Downgrading to `0001` also drops users and memberships. Downgrading to
 `base` also drops sites and companies.
@@ -135,10 +150,65 @@ Changes roll back with the transaction. Recheck grants on every operation,
 including on delivery of AI results. The revision is not a bearer token
 and cannot by itself authorize an operation or serialize concurrent revocations.
 
-No authorization caches, permission administration routes, sessions or
-row-level security are enabled. Before connecting business records, add
-the restricted runtime role and transaction-scoped row isolation.
+No authorization caches, permission administration routes or authenticated
+web sessions are enabled. The next section describes the metadata-only
+row isolation foundation; business records still need their own policies.
 Do not give request roles DDL, TRUNCATE, catalog administration or unrestricted
 grant-writing privileges. Review approval policy, session revocation,
 transaction races, and authorized audit events before enabling sensitive
 actions. Keep use restricted to synthetic data.
+
+## Phase 6.38 — Tenant metadata read isolation
+
+PostgreSQL RLS is enabled on companies, sites, users, memberships,
+roles, role permissions and role assignments. The action catalog
+(`permissions`) is global and contains no tenant data. The migration
+creates SELECT policies only; there are no write policies. Schema owners
+retain their intended migration bypass. Never connect application requests
+as a schema owner, superuser or BYPASSRLS role.
+
+The runtime login receives USAGE on the intended schema and SELECT on the
+eight explicit metadata tables only. It has no grant to alter memberships,
+roles, create schemas or write business data. The helper validates the
+runtime role, effective privileges and active RLS before opening a scoped
+transaction. It fails instead of falling back to owner credentials.
+
+The application must establish a verified identity before calling
+`tenant_session(engine, user_id=..., company_id=...)`. The helper sets
+transaction-local context using parameterized SQL, validates the active
+membership, and yields a session for one transaction. Commit and rollback
+discard local settings; a contaminated pre-existing context is rejected.
+Neither the browser nor an AI model may supply a trusted identity or
+arbitrary SQL.
+
+Unfiltered tenant queries under the runtime role can read only the
+selected active company, its site metadata, and the current user's role
+assignments and corresponding role definitions and permissions. They
+cannot read other users' profiles or memberships. Own profile and active
+membership metadata can be individually visible to the runtime role with
+a directly set context, but the session helper denies entry if the company,
+user or membership is inactive. Missing context returns no tenant rows;
+malformed context fails rather than selecting any tenant.
+
+These controls address accidental filter omissions in server-side queries.
+They do not protect against a stolen runtime database credential or
+arbitrary SQL execution capable of setting a different trusted context.
+Keep the runtime credentials private and never accept raw SQL from users.
+The verified identity, permission checks, query parameterization, resource
+ownership checks and audit controls remain essential. Site/action decisions
+are still evaluated by `authorized_action_revision`; visibility of a site
+metadata row is not permission to read its future business records.
+
+Integration tests use a committed disposable schema, an owner login and a
+different real runtime login (not a simulated role). They verify both
+company and user isolation, pooled connection reuse after commit/rollback,
+missing/inactive context, overprivileged connections, action decisions,
+and blocked writes. The owner connection is used only for fixture setup
+and teardown.
+
+The HTTP endpoints, temporary document uploads, AI prompts, citations and
+document indexes are **not yet connected** to this database protection.
+Before adding persistent documents or using real data, implement
+authentication, trusted identity propagation, operation-level authorization,
+resource-specific policies and restricted write procedures. Do not publish
+a real-data deployment based on these metadata tests.

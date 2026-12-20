@@ -992,6 +992,8 @@ German and Portuguese.
 
 - [ ] Authentication and data security
 - [x] Company-scoped roles and permissions (database foundation)
+- [x] PostgreSQL row-level security for tenant metadata
+- [x] Restricted database runtime role and transaction-scoped tenant context
 - [x] Continuous integration
 - [x] Frontend automated testing infrastructure
 - [x] Frontend component and interaction testing
