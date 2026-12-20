@@ -11,8 +11,10 @@ from alembic.config import Config
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 
+from backend.app.auth.oidc import VerifiedIdentity
 from backend.app.db.authorization import authorized_action_revision
 from backend.app.db.connection import database_url
+from backend.app.db.identities import resolve_verified_user
 from backend.app.db.memberships import active_membership_revision
 from backend.app.db.models import (
     Company,
@@ -1108,3 +1110,67 @@ def test_downgrade_refuses_to_remove_policies_with_runtime_grants(isolated_runti
         command.downgrade(cfg, "0003")
     with tenant_session(env.runtime, user_id=ids.marta, company_id=ids.a) as s:
         assert visible_ids(s, Company) == {ids.a}
+
+
+def test_identity_lookup_without_owner_or_tenant_context(isolated_runtime):
+    env, ids = isolated_runtime, isolated_runtime.ids
+    identity = VerifiedIdentity("https://demo.invalid", "Marta", None)
+    assert resolve_verified_user(env.runtime, identity) == ids.marta
+    with Session(env.runtime) as s:
+        for table in TENANT_TABLES:
+            assert s.scalar(sa.text(f"SELECT count(*) FROM {table}")) == 0
+
+
+@pytest.mark.parametrize(
+    "issuer,subject",
+    [
+        ("https://other.invalid", "Marta"),
+        ("https://demo.invalid", "marta"),
+        ("https://demo.invalid", "Unknown"),
+    ],
+)
+def test_exact_verified_identity_required(isolated_runtime, issuer, subject):
+    assert (
+        resolve_verified_user(
+            isolated_runtime.runtime, VerifiedIdentity(issuer, subject, None)
+        )
+        is None
+    )
+
+
+def test_disabled_identity_not_resolved(isolated_runtime):
+    env, ids = isolated_runtime, isolated_runtime.ids
+    with env.owner.begin() as conn:
+        conn.execute(sa.update(User).where(User.id == ids.marta).values(active=False))
+    assert (
+        resolve_verified_user(
+            env.runtime, VerifiedIdentity("https://demo.invalid", "Marta", None)
+        )
+        is None
+    )
+
+
+def test_identity_lookup_public_execute_revoked_and_search_path_pinned(
+    isolated_runtime,
+):
+    with isolated_runtime.owner.connect() as conn:
+        result = conn.execute(sa.text("""
+            SELECT p.prosecdef, p.proconfig,
+                EXISTS (
+                    SELECT 1 FROM aclexplode(p.proacl) acl
+                    WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE'
+                ) AS public_execute
+            FROM pg_proc p
+            WHERE p.oid = 'resolve_verified_user(text,text)'::regprocedure
+        """)).one()
+        assert result.prosecdef
+        assert "search_path=pg_catalog, pg_temp" in result.proconfig
+        assert not result.public_execute
+
+
+def test_identity_lookup_rejects_owner_login(isolated_runtime):
+    with pytest.raises(RuntimeError, match="Unsafe|row security|read only"):
+        resolve_verified_user(
+            isolated_runtime.owner,
+            VerifiedIdentity("https://demo.invalid", "Marta", None),
+        )

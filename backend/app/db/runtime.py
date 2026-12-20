@@ -34,7 +34,8 @@ def grant_runtime_reads(connection: Connection, *, schema: str, role: str) -> No
     """Owner-only provisioning for an existing dedicated development role.
 
     Identifiers are quoted. Runtime login creation and credential handling
-    are separate. No write permission or role membership is granted.
+    are separate. Grant reads and the narrow identity lookup only; no
+    write permission or role membership is granted.
     """
     attrs = connection.execute(
         sa.text("""
@@ -56,6 +57,9 @@ def grant_runtime_reads(connection: Connection, *, schema: str, role: str) -> No
     connection.exec_driver_sql(f"GRANT USAGE ON SCHEMA {schema_sql} TO {role_sql}")
     connection.exec_driver_sql(f"REVOKE ALL ON TABLE {tables_sql} FROM {role_sql}")
     connection.exec_driver_sql(f"GRANT SELECT ON TABLE {tables_sql} TO {role_sql}")
+    lookup = f"{schema_sql}.resolve_verified_user(text, text)"
+    connection.exec_driver_sql(f"REVOKE ALL ON FUNCTION {lookup} FROM {role_sql}")
+    connection.exec_driver_sql(f"GRANT EXECUTE ON FUNCTION {lookup} TO {role_sql}")
 
 
 def verify_runtime(session: Session) -> None:

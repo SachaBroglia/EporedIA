@@ -4,7 +4,8 @@ Migration `0001` creates companies and sites. Migration `0002` adds
 user profiles and independent company memberships. Migration `0003` adds
 company-scoped roles, permission codes and explicit role assignments.
 Migration `0004` adds read isolation for tenant metadata under separate
-non-owner runtime logins. The existing web application still uses its temporary document index. No HTTP endpoint
+non-owner runtime logins. Migration `0005` adds the narrowly scoped
+[verified identity lookup](authentication.md). The existing web application still uses its temporary document index. No HTTP endpoint
 has been connected to these tables. Use fictional data only.
 
 ## Linux and Codespaces
@@ -72,6 +73,7 @@ Run this suite explicitly. The default pytest command covers the
 backend suite separately.
 
 Do not downgrade a database whose contents you need to keep.
+Downgrading to `0004` drops the verified identity lookup.
 Downgrading to `0003` removes row security policies and refuses to
 proceed while tenant table or column grants to non-owners remain.
 Do not retain runtime access during a downgrade.
@@ -168,7 +170,8 @@ retain their intended migration bypass. Never connect application requests
 as a schema owner, superuser or BYPASSRLS role.
 
 The runtime login receives USAGE on the intended schema and SELECT on the
-eight explicit metadata tables only. It has no grant to alter memberships,
+eight explicit metadata tables, plus EXECUTE on the dedicated verified
+identity lookup introduced by migration `0005`. It has no grant to alter memberships,
 roles, create schemas or write business data. The helper validates the
 runtime role, effective privileges and active RLS before opening a scoped
 transaction. It fails instead of falling back to owner credentials.
@@ -212,3 +215,19 @@ Before adding persistent documents or using real data, implement
 authentication, trusted identity propagation, operation-level authorization,
 resource-specific policies and restricted write procedures. Do not publish
 a real-data deployment based on these metadata tests.
+
+## Phase 6.39A — Verified identity lookup
+
+The runtime login may execute the migration-managed, read-only
+`resolve_verified_user(text, text)` function to resolve the UUID of a
+pre-enrolled active profile by the exact issuer and subject. This is a
+narrow SECURITY DEFINER function with PUBLIC execution revoked, a pinned
+search path and a schema-bound relation. It is needed before a tenant
+context exists. It does not return a user record, create a profile, grant
+a membership, authenticate the caller's tokens or create a login session.
+
+Only server code after successful OIDC verification may call the
+application wrapper. As with the tenant context variables, the database
+runtime login is a trusted service credential, never a user credential.
+See [authentication foundation](authentication.md). Existing HTTP
+routes remain unprotected pending the next implementation steps.

@@ -6,3 +6,5 @@ python-multipart==0.0.34
 pillow==13.0.0
 pytesseract==0.3.13
 pypdfium2==5.15.2
+PyJWT[crypto]==2.15.1
+cryptography==51.0.1
