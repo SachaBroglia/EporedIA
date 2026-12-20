@@ -1,5 +1,5 @@
 import { isLocale } from "@/i18n";
-import { fetchBackend } from "@/lib/backend";
+import { prepareBusiness } from "@/lib/business-proxy";
 
 function errorResponse(error: string, status: number) {
   return Response.json(
@@ -12,6 +12,8 @@ function errorResponse(error: string, status: number) {
 }
 
 export async function POST(request: Request) {
+  const prepared = await prepareBusiness(request, "/generate", process.env);
+  if (prepared instanceof Response) return prepared;
   let body: unknown;
 
   try {
@@ -35,23 +37,15 @@ export async function POST(request: Request) {
   }
 
   try {
-    const response = await fetchBackend(
-      "/generate",
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          prompt: body.prompt.trim(),
-          language: body.language,
-        }),
-        signal: request.signal,
-      },
+    const response = await prepared.send(
+      JSON.stringify({ prompt: body.prompt.trim(), language: body.language }),
       135000,
     );
 
     if (!response.ok) {
+      if ([401, 403, 429].includes(response.status)) {
+        return errorResponse("BUSINESS_ACCESS_DENIED", response.status);
+      }
       return errorResponse("AI_GENERATION_FAILED", 502);
     }
 

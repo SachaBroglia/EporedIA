@@ -6,6 +6,9 @@ import type { FormEvent } from "react";
 import DocumentUploader from "@/components/document-uploader";
 import type { Dictionary, Locale } from "@/i18n";
 
+import { useBusinessAccess } from "./business-context";
+import { CONTEXT_HEADER } from "../lib/business-contract";
+
 type Labels = Dictionary["documents"];
 type ErrorCode = keyof Labels["errors"];
 
@@ -137,6 +140,7 @@ export default function DocumentWorkspace({
   locale,
   labels,
 }: DocumentWorkspaceProps) {
+  const access = useBusinessAccess();
   const [files, setFiles] = useState<File[]>([]);
   const [question, setQuestion] = useState("");
   const [result, setResult] = useState<Result | null>(null);
@@ -192,6 +196,7 @@ export default function DocumentWorkspace({
 
       const response = await fetch("/api/rag/ask", {
         method: "POST",
+        ...(access ? { headers: { [CONTEXT_HEADER]: access.context } } : {}),
         body: form,
         signal: controller.signal,
       });
@@ -199,6 +204,10 @@ export default function DocumentWorkspace({
       const data: unknown = await response.json().catch(() => null);
       if (controller.signal.aborted) return;
 
+      if (access && [401, 403].includes(response.status)) {
+        access.denied(response.status);
+        return;
+      }
       if (!response.ok) {
         setError(getErrorCode(data, response.status, labels.errors));
         return;

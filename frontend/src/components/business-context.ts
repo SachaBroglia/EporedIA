@@ -1,0 +1,19 @@
+"use client";
+
+import { createContext, useContext } from "react";
+
+type Access = { context: string; denied: (status: number) => void };
+export const BusinessAccess = createContext<Access | null>(null);
+export function useBusinessAccess() { return useContext(BusinessAccess); }
+
+// Best-effort notification; server-side context checks remain authoritative.
+export function notifyBusinessChange() {
+  if (typeof BroadcastChannel === "undefined") return;
+  try {
+    const channel = new BroadcastChannel("eporedia-business-context");
+    try { channel.postMessage("changed"); }
+    finally { channel.close(); }
+  } catch {
+    // Browsers without channel access revalidate on visibility changes.
+  }
+}

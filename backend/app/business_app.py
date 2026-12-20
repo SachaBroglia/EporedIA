@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 from uuid import UUID
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
@@ -82,6 +82,7 @@ def protect_business_api(api: FastAPI, engine: Engine, origin: str) -> FastAPI:
             *REQUIRED,
             "/business/companies",
             "/business/select",
+            "/business/check",
         ):
             return _error(404)
         if not _same_origin(request, origin):
@@ -101,6 +102,17 @@ def protect_business_api(api: FastAPI, engine: Engine, origin: str) -> FastAPI:
                     select_company, engine, token, context, company
                 )
             return JSONResponse({"context": str(new)})
+        if path == "/business/check":
+            if COMPANY in request.headers:
+                return _error(403)
+            operations = request.headers.getlist("x-eporedia-operation")
+            if len(operations) != 1 or operations[0] not in REQUIRED:
+                return _error(403)
+            with admission.reserve(AuthOperation.SESSION):
+                await run_in_threadpool(
+                    authorize, engine, token, context, operations[0]
+                )
+            return Response(status_code=204)
         if COMPANY in request.headers:
             return _error(403)
         # Admission runs before the inner app reads JSON or multipart input.
@@ -141,6 +153,7 @@ def protect_business_api(api: FastAPI, engine: Engine, origin: str) -> FastAPI:
         except Exception:  # noqa: BLE001 - sanitize unexpected failures
             # Never include SQL, cookie contents, uploaded text or provider details.
             response = _error(503)
+        response.headers["X-Eporedia-Protected"] = "1"
         response.headers["Cache-Control"] = "no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"

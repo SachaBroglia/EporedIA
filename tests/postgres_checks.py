@@ -2702,3 +2702,24 @@ def test_business_factory_routes_with_real_entry_point(
         for path in ("/documents/upload", "/rag/ask"):
             # No files supplied. The protected request should reach route validation.
             assert client.post(path).status_code == 422
+
+
+def test_business_preflight_checks_permission_without_execution(
+    isolated_runtime, business_http
+):
+    env, state = isolated_runtime, business_http
+    business_grant(env, "assistant.generate")
+    context = choose(env, state.token)
+    headers = {"X-Eporedia-Context": str(context), "X-Eporedia-Operation": "/generate"}
+    allowed = state.client.post("/business/check", headers=headers)
+    assert allowed.status_code == 204
+    assert allowed.headers["X-Eporedia-Protected"] == "1"
+    assert not state.calls
+    headers["X-Eporedia-Operation"] = "/rag/ask"
+    assert state.client.post("/business/check", headers=headers).status_code == 403
+    headers["X-Eporedia-Operation"] = "/health"
+    assert state.client.post("/business/check", headers=headers).status_code == 403
+    headers["X-Eporedia-Operation"] = "/generate"
+    choose(env, state.token, env.ids.b)
+    assert state.client.post("/business/check", headers=headers).status_code == 403
+    assert not state.calls

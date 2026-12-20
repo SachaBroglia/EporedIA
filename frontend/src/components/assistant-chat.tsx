@@ -5,6 +5,9 @@ import type { FormEvent } from "react";
 
 import type { Dictionary, Locale } from "@/i18n";
 
+import { useBusinessAccess } from "./business-context";
+import { CONTEXT_HEADER } from "../lib/business-contract";
+
 const MAX_PROMPT_LENGTH = 2000;
 
 type ChatTurn = {
@@ -48,6 +51,7 @@ export default function AssistantChat({
   locale,
   labels,
 }: AssistantChatProps) {
+  const access = useBusinessAccess();
   const [prompt, setPrompt] = useState("");
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [pending, setPending] = useState<string | null>(null);
@@ -86,6 +90,7 @@ export default function AssistantChat({
         method: "POST",
         headers: {
           "Content-Type": "application/json",
+          ...(access ? { [CONTEXT_HEADER]: access.context } : {}),
         },
         body: JSON.stringify({
           prompt: question,
@@ -94,6 +99,11 @@ export default function AssistantChat({
         signal: controller.signal,
       });
 
+      if (controller.signal.aborted) return;
+      if (access && [401, 403].includes(response.status)) {
+        access.denied(response.status);
+        return;
+      }
       if (!response.ok) {
         setError(
           response.status === 504
@@ -107,6 +117,7 @@ export default function AssistantChat({
       }
 
       const data: unknown = await response.json();
+      if (controller.signal.aborted) return;
 
       if (
         typeof data !== "object" ||

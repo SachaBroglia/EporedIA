@@ -3,9 +3,13 @@ import { notFound } from "next/navigation";
 import type { ReactNode } from "react";
 
 import AppShell from "@/components/app-shell";
+import BusinessGate from "@/components/business-gate";
+import { demoEnabled } from "@/lib/business-proxy";
 import { getDictionary, isLocale, locales } from "@/i18n";
 
 import "../globals.css";
+
+export const dynamic = "force-dynamic";
 
 type LocaleLayoutProps = {
   children: ReactNode;
@@ -41,7 +45,9 @@ export default async function LocaleLayout({
   return (
     <html lang={locale} translate="no" className="h-full antialiased">
       <body className="min-h-full">
-        <AppShell locale={locale}>{children}</AppShell>
+        <AppShell locale={locale}>
+          <BusinessGate locale={locale} demo={demoEnabled(process.env)}>{children}</BusinessGate>
+        </AppShell>
       </body>
     </html>
   );

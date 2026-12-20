@@ -1,5 +1,5 @@
 import { isLocale } from "@/i18n";
-import { fetchBackend } from "@/lib/backend";
+import { prepareBusiness } from "@/lib/business-proxy";
 
 const MIB = 1024 * 1024;
 const MAX_FILES = 10;
@@ -31,6 +31,8 @@ function isCitation(value: unknown) {
 }
 
 export async function POST(request: Request) {
+  const prepared = await prepareBusiness(request, "/rag/ask", process.env);
+  if (prepared instanceof Response) return prepared;
   const type = request.headers.get("content-type") ?? "";
   if (!/^multipart\/form-data\s*;/i.test(type)) {
     return fail("INVALID_CONTENT_TYPE", 415);
@@ -103,14 +105,14 @@ export async function POST(request: Request) {
 
   try {
     // Let fetch generate the multipart boundary for the new form.
-    const response = await fetchBackend(
-      "/rag/ask",
-      { method: "POST", body, signal: request.signal },
-      TIMEOUT_MS,
-    );
+    const response = await prepared.send(body, TIMEOUT_MS);
 
     if (!response.ok) {
       switch (response.status) {
+        case 401:
+        case 403:
+        case 429:
+          return fail("BUSINESS_ACCESS_DENIED", response.status);
         case 413:
           return fail("UPLOAD_TOO_LARGE", 413);
         case 415:

@@ -688,7 +688,9 @@ and jsdom to validate user interface behavior.
 | AI assistant resilience | 12 |
 | Account panel | 10 |
 | Authentication proxy | 25 |
-| Total | 107 |
+| Business proxy | 12 |
+| Company workspace | 10 |
+| Total | 129 |
 
 Run the frontend tests from the repository root.
 
@@ -1010,6 +1012,7 @@ German and Portuguese.
 - [x] Disposable Keycloak integration environment
 - [x] Full-stack authentication validation with HTTPS, PostgreSQL and Chromium
 - [x] Session-bound company selection and protected business API listener
+- [x] Frontend company selection and protected business API integration
 - [x] Restricted database runtime role and transaction-scoped tenant context
 - [x] Continuous integration
 - [x] Frontend automated testing infrastructure
@@ -1111,7 +1114,7 @@ System instructions and structured response validation
 reduce some risks, but do not provide comprehensive
 protection against prompt injection or malicious documents.
 
-A protected business API listener is implemented. Frontend integration and persistent document access controls remain pending.
+A protected business API listener is implemented. Protected browser flow validation and persistent document access controls remain pending.
 
 The API must not be exposed publicly until appropriate
 authentication, resource limits and production security

@@ -64,3 +64,39 @@ From frontend/:
 The proxy tests use controlled upstream responses, and the Account
 component tests simulate authentication responses in both languages.
 Real HTTPS/browser/provider integration is a separate next milestone.
+
+## Phase 6.39H2 — Company workspace
+
+The Next.js assistant and document pages require a server-issued company
+context by default. After sign-in, choose an eligible company in either
+page. The selection applies to the session. A change discards the old
+component state and aborts its pending browser request. Other tabs receive
+a same-origin BroadcastChannel notification where available and recheck
+on visibility changes. Context IDs, prompts and uploads are not persisted
+in browser storage. The server independently revalidates every request.
+
+Set `EPOREDIA_BUSINESS_SERVICE_URL` to the exact private HTTP loopback
+listener for `backend.app.business_app:create_business_app`.
+Set `EPOREDIA_AUTH_PUBLIC_ORIGIN` to the exact trusted HTTPS browser
+origin in both services, and keep the existing authentication settings.
+Use the same restricted runtime database for authentication and business
+services. Do not expose the original demo FastAPI listener.
+
+The same-origin company proxy forwards only the session cookie, origin,
+and allowed context headers. Before reading a prompt or multipart form,
+the Next.js API checks the requested permission via a bodyless request to
+`/business/check`. The business service repeats the full check before
+processing and before returning a result. A failed or unmarked check
+never falls back to the original API.
+
+For isolated development using **fictional data only**, set
+`EPOREDIA_SYNTHETIC_DEMO=1` on the Next.js server and use the original
+prototype backend on loopback. Demo mode is disabled when any auth,
+OIDC or business configuration is present. Existing mocked Playwright
+tests use this explicit mode via `npm run test:e2e`.
+Never enable it on a deployment handling real data.
+
+The full protected browser flow still requires validation against the
+disposable provider and PostgreSQL. Document storage is still temporary.
+Persistent access controls, public ingress hardening and production
+deployment remain separate work.

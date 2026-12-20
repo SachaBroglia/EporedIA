@@ -13,7 +13,7 @@ export const accountLabels = {
     loggingOut: "Disconnessione…",
     refresh: "Verifica sessione",
     logoutFailed: "Disconnessione non confermata. Verifica la sessione o riprova.",
-    limitation: "L’accesso verifica la tua identità. Le autorizzazioni ai moduli aziendali saranno integrate separatamente.",
+    limitation: "Dopo l’accesso, seleziona un’azienda nei moduli IA o documenti. Le autorizzazioni sono verificate dal server.",
   },
   en: {
     title: "Account",
@@ -29,6 +29,6 @@ export const accountLabels = {
     loggingOut: "Signing out…",
     refresh: "Check session",
     logoutFailed: "Sign-out not confirmed. Check your session or try again.",
-    limitation: "Signing in verifies your identity. Business module permissions will be integrated separately.",
+    limitation: "After signing in, select a company in the AI or document module. Permissions are verified by the server.",
   },
 } as const;

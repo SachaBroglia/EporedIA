@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { notifyBusinessChange } from "./business-context";
 import { accountLabels } from "./account-labels";
 
 type Locale = keyof typeof accountLabels;
@@ -59,7 +60,10 @@ export default function AccountPanel({ locale, notice }: { locale: Locale; notic
         method: "POST", cache: "no-store", credentials: "same-origin", signal: controller.signal,
       });
       if (!controller.signal.aborted) {
-        if (response.status === 204) setStatus("signedOut");
+        if (response.status === 204) {
+          notifyBusinessChange();
+          setStatus("signedOut");
+        }
         else setLogoutError(true);
       }
     } catch {
