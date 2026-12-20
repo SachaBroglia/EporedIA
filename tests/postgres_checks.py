@@ -10,7 +10,7 @@ from pathlib import Path
 from threading import Barrier
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlencode, urlsplit
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import jwt
 import pytest
@@ -18,6 +18,7 @@ import sqlalchemy as sa
 from alembic import command
 from alembic.config import Config
 from cryptography.hazmat.primitives.asymmetric import rsa
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
@@ -28,8 +29,15 @@ from backend.app.auth.oidc import VerifiedIdentity
 from backend.app.auth.provider import LoginError, ProviderConfig, ProviderError
 from backend.app.auth.sessions import LoginStart, new_secret, secret_digest
 from backend.app.auth_app import create_auth_app
+from backend.app.business_app import create_business_app, protect_business_api
 from backend.app.db.auth_maintenance import PurgeCounts, purge_authentication
 from backend.app.db.authorization import authorized_action_revision
+from backend.app.db.business_access import (
+    InvalidSession,
+    authorize,
+    company_options,
+    select_company,
+)
 from backend.app.db.connection import database_url
 from backend.app.db.identities import resolve_verified_user
 from backend.app.db.login import complete_login, start_login
@@ -2288,3 +2296,409 @@ def test_auth_factory_runs_initial_cleanup(
     ):
         assert s.scalar(sa.select(sa.func.count()).select_from(LoginAttempt)) == 0
         assert s.scalar(sa.select(sa.func.count()).select_from(AuthSession)) == 0
+
+
+def business_grant(env, *permissions, role=None):
+    with Session(env.owner) as s, s.begin():
+        target = s.get(Role, role or env.ids.reader)
+        for permission in permissions:
+            grant_permission(s, target, permission)
+
+
+def choose(env, token, company=None):
+    options = company_options(env.runtime, token)
+    return select_company(
+        env.runtime, token, UUID(options[0]["context"]), company or env.ids.a
+    )
+
+
+def test_company_options_only_show_active_memberships(isolated_runtime):
+    env = isolated_runtime
+    token = login_as_marta(env)
+    options = company_options(env.runtime, token)
+    assert [item["name"] for item in options] == ["Alfa", "Beta"]
+    assert not any(item["selected"] for item in options)
+    assert len({item["context"] for item in options}) == 1
+    luca = issue_session(
+        env.runtime, VerifiedIdentity("https://demo.invalid", "Luca", None)
+    )
+    choices = company_options(env.runtime, luca.token)
+    assert [item["name"] for item in choices] == ["Alfa"]
+    with pytest.raises(PermissionError):
+        select_company(env.runtime, luca.token, UUID(choices[0]["context"]), env.ids.b)
+    with env.owner.begin() as conn:
+        conn.execute(
+            sa.update(Company).where(Company.id == env.ids.a).values(active=False)
+        )
+    assert company_options(env.runtime, luca.token) == []
+
+
+def test_company_selection_requires_fresh_version_on_same_session(isolated_runtime):
+    env = isolated_runtime
+    token = login_as_marta(env)
+    context = choose(env, token)
+    second = login_as_marta(env)
+    with pytest.raises(PermissionError):
+        select_company(env.runtime, second, context, env.ids.b)
+    updated = select_company(env.runtime, token, context, env.ids.a)
+    assert updated != context
+    with pytest.raises(PermissionError):
+        select_company(env.runtime, token, context, env.ids.b)
+    assert [item["selected"] for item in company_options(env.runtime, token)] == [
+        True,
+        False,
+    ]
+
+
+def test_two_simultaneous_switches_have_one_winner(isolated_runtime):
+    env = isolated_runtime
+    token = login_as_marta(env)
+    expected = UUID(company_options(env.runtime, token)[0]["context"])
+    other = sa.create_engine(
+        env.runtime.url,
+        hide_parameters=True,
+        connect_args={"options": "-c search_path=" + current_business_schema(env)},
+    )
+    barrier = Barrier(2)
+
+    def switch(engine, company):
+        barrier.wait(timeout=10)
+        try:
+            return select_company(engine, token, expected, company)
+        except PermissionError:
+            return None
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            a = pool.submit(switch, env.runtime, env.ids.a)
+            b = pool.submit(switch, other, env.ids.b)
+            assert sum(value is not None for value in (a.result(), b.result())) == 1
+    finally:
+        other.dispose()
+
+
+def current_business_schema(env):
+    with env.runtime.connect() as conn:
+        return conn.scalar(sa.text("SELECT current_schema()"))
+
+
+def test_business_access_needs_selection_and_exact_company_grant(isolated_runtime):
+    env = isolated_runtime
+    business_grant(env, "assistant.generate")
+    token = login_as_marta(env)
+    initial = UUID(company_options(env.runtime, token)[0]["context"])
+    with pytest.raises(PermissionError):
+        authorize(env.runtime, token, initial, "/generate")
+    context = choose(env, token)
+    decision = authorize(env.runtime, token, context, "/generate")
+    assert (decision.user_id, decision.company_id) == (env.ids.marta, env.ids.a)
+    other = choose(env, token, env.ids.b)
+    for version in (context, other):
+        with pytest.raises(PermissionError):
+            authorize(env.runtime, token, version, "/generate")
+
+
+@pytest.mark.parametrize("role", ["mover", "unrelated", "reviewer"])
+def test_other_site_user_or_company_grant_is_insufficient(isolated_runtime, role):
+    env = isolated_runtime
+    business_grant(env, "assistant.generate", role=getattr(env.ids, role))
+    token = login_as_marta(env)
+    with pytest.raises(PermissionError):
+        authorize(env.runtime, token, choose(env, token), "/generate")
+
+
+@pytest.mark.parametrize(
+    "missing", ["documents.upload", "documents.read", "documents.ask"]
+)
+def test_document_question_needs_every_grant(isolated_runtime, missing):
+    env = isolated_runtime
+    codes = {"documents.upload", "documents.read", "documents.ask"} - {missing}
+    business_grant(env, *codes)
+    token = login_as_marta(env)
+    context = choose(env, token)
+    with pytest.raises(PermissionError):
+        authorize(env.runtime, token, context, "/rag/ask")
+    if missing == "documents.ask":
+        assert authorize(env.runtime, token, context, "/documents/upload")
+    else:
+        with pytest.raises(PermissionError):
+            authorize(env.runtime, token, context, "/documents/upload")
+
+
+def test_company_deactivation_does_not_revive_old_decisions(isolated_runtime):
+    env = isolated_runtime
+    business_grant(env, "assistant.generate")
+    token = login_as_marta(env)
+    context = choose(env, token)
+    with env.owner.begin() as conn:
+        for active in (False, True):
+            conn.execute(
+                sa.update(Company).where(Company.id == env.ids.a).values(active=active)
+            )
+    with pytest.raises(PermissionError):
+        authorize(env.runtime, token, context, "/generate")
+    assert authorize(env.runtime, token, choose(env, token), "/generate")
+
+
+def test_revoked_session_cannot_list_or_change_companies(isolated_runtime):
+    env = isolated_runtime
+    token = login_as_marta(env)
+    context = choose(env, token)
+    assert revoke_session(env.runtime, token)
+    with pytest.raises(InvalidSession):
+        company_options(env.runtime, token)
+    with pytest.raises(InvalidSession):
+        select_company(env.runtime, token, context, env.ids.b)
+    with pytest.raises(InvalidSession):
+        authorize(env.runtime, token, context, "/generate")
+
+
+@pytest.fixture
+def business_http(isolated_runtime):
+    env = isolated_runtime
+    api = FastAPI()
+    origin = "https://app.demo.invalid"
+    state = SimpleNamespace(calls=[], run=lambda: None, token=login_as_marta(env))
+
+    @api.get("/health")
+    def health():
+        return {"status": "ok"}
+
+    @api.post("/generate")
+    @api.post("/rag/ask")
+    @api.post("/documents/upload")
+    def operation(request: Request, body: dict):
+        state.calls.append((request.state.business, dict(request.headers)))
+        state.run()
+        return {"answer": "private result"}
+
+    with TestClient(
+        protect_business_api(api, env.runtime, origin),
+        base_url=origin,
+        follow_redirects=False,
+    ) as client:
+        client.headers.update(
+            {"origin": origin, "cookie": f"{SESSION_COOKIE}={state.token}"}
+        )
+        state.client = client
+        yield state
+
+
+def test_business_http_list_select_and_run(isolated_runtime, business_http):
+    env, client = isolated_runtime, business_http.client
+    business_grant(
+        env, "assistant.generate", "documents.upload", "documents.read", "documents.ask"
+    )
+    assert client.get("/health").json() == {"status": "ok"}
+    choices = client.post("/business/companies").json()["companies"]
+    first = choices[0]
+    assert set(first) == {"name", "id", "context", "selected"}
+    headers = {
+        "X-Eporedia-Context": first["context"],
+        "X-Eporedia-Company": first["id"],
+    }
+    selected = client.post("/business/select", headers=headers)
+    assert selected.status_code == 200
+    assert client.post("/business/select", headers=headers).status_code == 403
+    client.headers["X-Eporedia-Context"] = selected.json()["context"]
+    for path in ("/generate", "/documents/upload", "/rag/ask"):
+        response = client.post(path, json={}, headers={"X-User-Id": str(env.ids.luca)})
+        assert response.status_code == 200
+        assert response.json() == {"answer": "private result"}
+        assert response.headers["cache-control"] == "no-store"
+        decision, received = business_http.calls[-1]
+        assert decision.company_id == env.ids.a and decision.user_id == env.ids.marta
+        assert "cookie" not in received and "x-user-id" not in received
+
+
+@pytest.mark.parametrize(
+    "change", ["logout", "switch_back", "membership", "grant", "database"]
+)
+def test_business_http_withholds_pending_answer(
+    isolated_runtime, business_http, change
+):
+    env, state = isolated_runtime, business_http
+    business_grant(env, "assistant.generate")
+    context = choose(env, state.token)
+
+    def mutate():
+        assert env.runtime.pool.checkedout() == 0
+        if change == "logout":
+            revoke_session(env.runtime, state.token)
+        elif change == "switch_back":
+            choose(env, state.token, env.ids.b)
+            choose(env, state.token)
+        elif change == "membership":
+            with env.owner.begin() as conn:
+                conn.execute(
+                    sa.update(Membership)
+                    .where(
+                        Membership.company_id == env.ids.a,
+                        Membership.user_id == env.ids.marta,
+                    )
+                    .values(status="suspended")
+                )
+        elif change == "grant":
+            # The original grant remains. The revision alone must be sufficient.
+            business_grant(env, "documents.read")
+        else:
+            with env.owner.begin() as conn:
+                conn.exec_driver_sql("ALTER TABLE roles DISABLE ROW LEVEL SECURITY")
+
+    state.run = mutate
+    response = state.client.post(
+        "/generate", headers={"X-Eporedia-Context": str(context)}, json={}
+    )
+    assert len(state.calls) == 1
+    assert response.status_code == {"logout": 401, "database": 503}.get(change, 403)
+    assert "private result" not in response.text and state.token not in response.text
+    assert response.headers["cache-control"] == "no-store"
+
+
+def test_business_rejects_before_parsing_upload(isolated_runtime, business_http):
+    env, state = isolated_runtime, business_http
+    context = str(choose(env, state.token))
+    reads = []
+
+    def body():
+        reads.append(True)
+        yield b"not-json"
+
+    response = state.client.post(
+        "/rag/ask",
+        content=body(),
+        headers={"X-Eporedia-Context": context, "Content-Type": "application/json"},
+    )
+    assert response.status_code == 403
+    assert not reads and not state.calls
+
+
+@pytest.mark.parametrize(
+    "problem, status",
+    [
+        ("missing-cookie", 401),
+        ("duplicate-cookie", 401),
+        ("invalid-cookie", 401),
+        ("cross-origin", 403),
+        ("cross-site", 403),
+        ("missing-origin", 403),
+        ("duplicate-context", 403),
+        ("missing-context", 403),
+        ("wrong-context", 403),
+        ("company-override", 403),
+        ("unknown", 404),
+        ("query", 400),
+    ],
+)
+def test_business_http_fails_closed(isolated_runtime, business_http, problem, status):
+    env, state = isolated_runtime, business_http
+    business_grant(env, "assistant.generate")
+    context = str(choose(env, state.token))
+    headers = state.client.headers
+    headers["X-Eporedia-Context"] = context
+    path = "/generate"
+    if problem == "missing-cookie":
+        del headers["cookie"]
+    elif problem == "duplicate-cookie":
+        headers["cookie"] += "; " + headers["cookie"]
+    elif problem == "invalid-cookie":
+        headers["cookie"] = f"{SESSION_COOKIE}=bad"
+    elif problem == "cross-origin":
+        headers["origin"] = "https://other.invalid"
+    elif problem == "cross-site":
+        headers["sec-fetch-site"] = "cross-site"
+    elif problem == "missing-origin":
+        del headers["origin"]
+    elif problem == "duplicate-context":
+        headers["X-Eporedia-Context"] = context + "," + context
+    elif problem == "missing-context":
+        del headers["X-Eporedia-Context"]
+    elif problem == "wrong-context":
+        headers["X-Eporedia-Context"] = str(uuid4())
+    elif problem == "company-override":
+        headers["X-Eporedia-Company"] = str(env.ids.b)
+    elif problem == "unknown":
+        path = "/new-operation"
+    elif problem == "query":
+        path += "?test=1"
+    response = state.client.post(path, json={})
+    assert response.status_code == status
+    assert response.headers["cache-control"] == "no-store" and not state.calls
+
+
+def test_business_validation_does_not_echo_input(isolated_runtime, business_http):
+    env, state = isolated_runtime, business_http
+    business_grant(env, "assistant.generate")
+    context = choose(env, state.token)
+    response = state.client.post(
+        "/generate", headers={"X-Eporedia-Context": str(context)}, json="private text"
+    )
+    assert response.status_code == 422
+    assert "private text" not in response.text and not state.calls
+
+
+def test_migration_requires_existing_sessions_to_select_company(migrated):
+    conn, cfg = migrated
+    command.downgrade(cfg, "0007")
+    user = demo_user()
+    with Session(conn, join_transaction_mode="create_savepoint") as s, s.begin():
+        s.add(user)
+        s.flush()
+        digest = secret_digest(new_secret())
+        assert (
+            s.scalar(
+                sa.text("SELECT auth_issue_session(:digest,:issuer,:subject)"),
+                {"digest": digest, "issuer": user.issuer, "subject": user.subject},
+            )
+            == user.id
+        )
+    command.upgrade(cfg, "head")
+    row = conn.execute(
+        sa.text(
+            "SELECT context_id, selected_company_id, selected_revision FROM auth_sessions WHERE token_hash=:token"
+        ),
+        {"token": digest},
+    ).one()
+    assert isinstance(row.context_id, UUID)
+    assert row.selected_company_id is None and row.selected_revision is None
+
+
+def test_business_factory_routes_with_real_entry_point(
+    isolated_runtime, auth_http_config, monkeypatch
+):
+    from backend.app import main
+
+    env = isolated_runtime
+    configure_auth_http(monkeypatch, env, auth_http_config)
+    origin = "https://app.demo.invalid"
+    monkeypatch.setenv("EPOREDIA_AUTH_PUBLIC_ORIGIN", origin)
+    calls = []
+
+    def synthetic_answer(prompt):
+        calls.append(prompt)
+        return "Synthetic answer"
+
+    monkeypatch.setattr(main, "generate_response", synthetic_answer)
+    business_grant(
+        env, "assistant.generate", "documents.upload", "documents.read", "documents.ask"
+    )
+    token = login_as_marta(env)
+    context = choose(env, token)
+    with TestClient(
+        create_business_app(), base_url=origin, follow_redirects=False
+    ) as client:
+        assert client.get("/health").status_code == 200
+        client.headers.update({"Origin": origin, "X-Eporedia-Context": str(context)})
+        body = {"prompt": "A synthetic question for the assistant", "language": "en"}
+        assert client.post("/generate", json=body).status_code == 401
+        assert not calls
+        client.headers["cookie"] = f"{SESSION_COOKIE}={token}"
+        response = client.post("/generate", json=body)
+        assert (
+            response.status_code == 200
+            and response.json()["answer"] == "Synthetic answer"
+        )
+        assert len(calls) == 1
+        for path in ("/documents/upload", "/rag/ask"):
+            # No files supplied. The protected request should reach route validation.
+            assert client.post(path).status_code == 422

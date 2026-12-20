@@ -1,0 +1,159 @@
+"""Private company-aware HTTP boundary for the existing JSON business API."""
+
+import os
+from contextlib import asynccontextmanager
+from uuid import UUID
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
+
+from backend.app.auth.admission import AuthAdmission, AuthOperation, RateLimited
+from backend.app.auth.http import (
+    SESSION_COOKIE,
+    InvalidCookie,
+    _read_cookie,
+    _same_origin,
+)
+from backend.app.auth.provider import _https_origin
+from backend.app.db.business_access import (
+    REQUIRED,
+    InvalidSession,
+    authorize,
+    company_options,
+    select_company,
+)
+from backend.app.db.runtime import runtime_engine, verify_runtime
+
+CONTEXT = "x-eporedia-context"
+COMPANY = "x-eporedia-company"
+
+
+def _uuid(request: Request, header: str) -> UUID:
+    values = request.headers.getlist(header)
+    if len(values) != 1:
+        raise PermissionError
+    try:
+        value = UUID(values[0])
+    except ValueError:
+        raise PermissionError from None
+    if str(value) != values[0]:
+        raise PermissionError
+    return value
+
+
+def _error(status: int) -> JSONResponse:
+    return JSONResponse({"error": "Business request refused."}, status_code=status)
+
+
+def protect_business_api(api: FastAPI, engine: Engine, origin: str) -> FastAPI:
+    """Only serve the listed non-streaming operations through this listener."""
+    host, port = _https_origin(origin)
+    if origin != "https://" + host + ("" if port == 443 else f":{port}"):
+        raise ValueError("An exact HTTPS origin is required.")
+    admission = AuthAdmission()
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        try:
+            with Session(engine) as session:
+                verify_runtime(session)
+            yield
+        finally:
+            engine.dispose()
+
+    app = FastAPI(
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+        redirect_slashes=False,
+        lifespan=lifespan,
+    )
+
+    async def dispatch(request: Request, call_next):
+        path = request.scope["path"]
+        if request.scope.get("root_path") or request.scope["query_string"]:
+            return _error(400)
+        if path == "/health" and request.method == "GET":
+            return await call_next(request)
+        if request.method != "POST" or path not in (
+            *REQUIRED,
+            "/business/companies",
+            "/business/select",
+        ):
+            return _error(404)
+        if not _same_origin(request, origin):
+            return _error(403)
+        token = _read_cookie(request, SESSION_COOKIE)
+        if token is None:
+            return _error(401)
+        if path == "/business/companies":
+            with admission.reserve(AuthOperation.SESSION):
+                choices = await run_in_threadpool(company_options, engine, token)
+            return JSONResponse({"companies": choices})
+        context = _uuid(request, CONTEXT)
+        if path == "/business/select":
+            company = _uuid(request, COMPANY)
+            with admission.reserve(AuthOperation.SELECT_COMPANY):
+                new = await run_in_threadpool(
+                    select_company, engine, token, context, company
+                )
+            return JSONResponse({"context": str(new)})
+        if COMPANY in request.headers:
+            return _error(403)
+        # Admission runs before the inner app reads JSON or multipart input.
+        with admission.reserve(AuthOperation.BUSINESS):
+            decision = await run_in_threadpool(authorize, engine, token, context, path)
+            request.state.business = decision
+            request.scope["headers"] = [
+                (key, value)
+                for key, value in request.scope["headers"]
+                if key.lower() in (b"content-type", b"content-length", b"host")
+            ]
+            response = await call_next(request)
+            # These endpoints produce complete JSON responses before the first
+            # response header. No database connection is held across model work.
+            current = await run_in_threadpool(authorize, engine, token, context, path)
+        if current != decision:
+            return _error(403)
+        if response.status_code >= 400:
+            return _error(response.status_code)
+        if (
+            response.status_code != 200
+            or response.headers.get("content-type") != "application/json"
+        ):
+            return _error(502)
+        return response
+
+    @app.middleware("http")
+    async def enforce(request: Request, call_next):
+        try:
+            response = await dispatch(request, call_next)
+        except (InvalidSession, InvalidCookie):
+            response = _error(401)
+        except PermissionError:
+            response = _error(403)
+        except RateLimited as exc:
+            response = _error(429)
+            response.headers["Retry-After"] = str(exc.retry_after)
+        except Exception:  # noqa: BLE001 - sanitize unexpected failures
+            # Never include SQL, cookie contents, uploaded text or provider details.
+            response = _error(503)
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        return response
+
+    app.mount("/", api)
+    return app
+
+
+def create_business_app() -> FastAPI:
+    """Explicit deployment entry point with no unguarded fallback."""
+    from backend.app.main import app
+
+    return protect_business_api(
+        app, runtime_engine(), os.getenv("EPOREDIA_AUTH_PUBLIC_ORIGIN", "")
+    )

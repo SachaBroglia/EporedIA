@@ -14,6 +14,8 @@ class AuthOperation(StrEnum):
     CALLBACK = "callback"
     SESSION = "session"
     LOGOUT = "logout"
+    SELECT_COMPANY = "select_company"
+    BUSINESS = "business"
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,6 +43,8 @@ DEFAULT_LIMITS = {
     AuthOperation.CALLBACK: OperationLimit(20, 0.5, 4),
     AuthOperation.SESSION: OperationLimit(60, 5.0, 6),
     AuthOperation.LOGOUT: OperationLimit(20, 1.0, 4),
+    AuthOperation.SELECT_COMPANY: OperationLimit(20, 1.0, 4),
+    AuthOperation.BUSINESS: OperationLimit(20, 1.0, 2),
 }
 
 

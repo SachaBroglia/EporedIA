@@ -1009,6 +1009,7 @@ German and Portuguese.
 - [x] Multilingual account interface and frontend authentication proxy
 - [x] Disposable Keycloak integration environment
 - [x] Full-stack authentication validation with HTTPS, PostgreSQL and Chromium
+- [x] Session-bound company selection and protected business API listener
 - [x] Restricted database runtime role and transaction-scoped tenant context
 - [x] Continuous integration
 - [x] Frontend automated testing infrastructure
@@ -1110,8 +1111,7 @@ System instructions and structured response validation
 reduce some risks, but do not provide comprehensive
 protection against prompt injection or malicious documents.
 
-No enforced authentication for AI and document endpoints, persistent document access controls
-or production-grade request throttling are implemented.
+A protected business API listener is implemented. Frontend integration and persistent document access controls remain pending.
 
 The API must not be exposed publicly until appropriate
 authentication, resource limits and production security

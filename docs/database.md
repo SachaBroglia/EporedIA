@@ -271,3 +271,53 @@ The application runs a startup batch and periodic non-overlapping batches.
 See [authentication foundation](authentication.md) for admission bounds,
 cleanup semantics and remaining deployment controls. This cleanup is not
 a document archive policy, an audit trail or a guarantee of secure erasure.
+
+## Phase 6.39H1 — Company selection and business API
+
+Migration `0008` gives each session an independent context ID. Existing
+sessions start without a selection. Rerun the runtime grant step after
+migration. The development database script does both. Two private functions
+list eligible companies for a session and conditionally change the selection.
+The snapshot columns on the session do not grant rights or retain a deleted
+membership. A stale snapshot requires selection again.
+
+The new private listener uses
+`backend.app.business_app:create_business_app` with Uvicorn's `--factory`
+flag. Set the same restricted runtime database as the authentication service
+and the exact HTTPS `EPOREDIA_AUTH_PUBLIC_ORIGIN` of the browser application.
+Keep it on loopback behind the trusted proxy. Use synthetic data only.
+The original `backend.app.main:app` is an unguarded development application.
+Do not expose it or run it as an alternate route to these handlers.
+The Next.js business proxy and company picker still need integration.
+
+All POST operations require the session cookie and exact trusted Origin.
+Use no query string. Only GET /health is public on this listener.
+
+1. POST `/business/companies` with no body. Each active choice has an ID,
+   name, selected flag and the current session context. No choices means
+   the profile has no active company.
+2. POST `/business/select` with the chosen UUID in `X-Eporedia-Company`
+   and the displayed context UUID in `X-Eporedia-Context`. Only one switch
+   can succeed from a given version. The response has a fresh context.
+3. Pin the returned context to the displayed workspace. Send it in
+   `X-Eporedia-Context` on each operation. Never retry a stale submission
+   automatically using a newer context. Clear old answers and files on
+   switch and discard late responses in the browser.
+
+| Temporary operation | Required company-wide permissions |
+| --- | --- |
+| POST /generate | assistant.generate |
+| POST /documents/upload | documents.upload, documents.read |
+| POST /rag/ask | documents.upload, documents.read, documents.ask |
+
+The boundary checks the session, selection, membership revision and all
+grants before parsing input and again before releasing a JSON response.
+No database transaction spans inference. The second check can withhold
+a pending answer. It cannot retract bytes already sent, undo processing
+or authorize future persistent writes or streaming. Document-level
+filtering will be needed before connecting any archive.
+
+Initial per-process budgets allow two simultaneous business operations
+with a burst of 20 and a refill of one per second. Company switches use
+a separate budget. Ingress size and duration limits, audits and full
+browser validation remain deployment work.

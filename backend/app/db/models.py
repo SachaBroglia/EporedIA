@@ -221,7 +221,7 @@ class LoginAttempt(Base):
 
 
 class AuthSession(Base):
-    """Identity-only session. Membership and operation authorization are separate."""
+    """The selected company and revision are snapshots, never grants."""
 
     __tablename__ = "auth_sessions"
     __table_args__ = (
@@ -232,6 +232,10 @@ class AuthSession(Base):
             "created_at <= last_seen_at AND last_seen_at <= expires_at "
             "AND created_at < expires_at",
             name="ck_auth_session_times",
+        ),
+        sa.CheckConstraint(
+            "(selected_company_id IS NULL) = (selected_revision IS NULL)",
+            name="ck_session_selection",
         ),
         sa.Index("ix_auth_session_user", "user_id"),
         sa.Index("ix_auth_session_expiry", "expires_at"),
@@ -246,3 +250,8 @@ class AuthSession(Base):
     last_seen_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True))
     expires_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True))
     revoked_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    context_id: Mapped[UUID] = mapped_column(
+        server_default=sa.text("gen_random_uuid()")
+    )
+    selected_company_id: Mapped[UUID | None]
+    selected_revision: Mapped[UUID | None]

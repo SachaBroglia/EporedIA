@@ -30,6 +30,8 @@ AUTH_FUNCTIONS = (
     "auth_touch_session(bytea)",
     "auth_revoke_session(bytea)",
     "auth_purge_expired()",
+    "auth_company_options(bytea)",
+    "auth_select_company(bytea, uuid, uuid)",
 )
 
 
@@ -140,23 +142,34 @@ def tenant_session(
         raise TypeError("Verified UUID context is required.")
     with Session(engine) as session, session.begin():
         verify_runtime(session)
-        previous = session.execute(sa.text("""
-                SELECT NULLIF(current_setting('eporedia.user_id', true), ''),
-                       NULLIF(current_setting('eporedia.company_id', true), '')
-            """)).one()
-        if any(value is not None for value in previous):
-            session.invalidate()
-            raise RuntimeError("Unexpected existing tenant context.")
-        session.execute(
-            sa.text("""
-                SELECT set_config('eporedia.user_id', :user_id, true),
-                       set_config('eporedia.company_id', :company_id, true)
-            """),
-            {"user_id": str(user_id), "company_id": str(company_id)},
-        )
-        if (
-            active_membership_revision(session, user_id=user_id, company_id=company_id)
-            is None
-        ):
-            raise PermissionError("No active company membership.")
+        bind_tenant(session, user_id=user_id, company_id=company_id)
         yield session
+
+
+def bind_tenant(session: Session, *, user_id: UUID, company_id: UUID) -> None:
+    """Bind once inside an existing verified runtime transaction."""
+    if (
+        not session.in_transaction()
+        or not isinstance(user_id, UUID)
+        or not isinstance(company_id, UUID)
+    ):
+        raise TypeError("An active transaction and verified UUIDs are required.")
+    previous = session.execute(sa.text("""
+            SELECT NULLIF(current_setting('eporedia.user_id', true), ''),
+                   NULLIF(current_setting('eporedia.company_id', true), '')
+        """)).one()
+    if any(value is not None for value in previous):
+        session.invalidate()
+        raise RuntimeError("Unexpected existing tenant context.")
+    session.execute(
+        sa.text("""
+            SELECT set_config('eporedia.user_id', :user_id, true),
+                   set_config('eporedia.company_id', :company_id, true)
+        """),
+        {"user_id": str(user_id), "company_id": str(company_id)},
+    )
+    if (
+        active_membership_revision(session, user_id=user_id, company_id=company_id)
+        is None
+    ):
+        raise PermissionError("No active company membership.")
