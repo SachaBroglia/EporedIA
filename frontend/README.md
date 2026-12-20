@@ -27,6 +27,13 @@ Multilingual web interface for the EporedIA AI-powered business platform.
 - RAG-powered question answering with source citations.
 - Expandable document excerpts.
 
+## Authentication
+
+- Multilingual account interface.
+- Server-side authentication proxy.
+- Session verification and logout controls.
+- [Authentication configuration](../docs/frontend-authentication.md).
+
 ## Development Setup
 
 Start Ollama and the Python backend as described in the main project README.
@@ -48,13 +55,15 @@ defaults to http://127.0.0.1:8000.
 
 ## Automated Testing
 
-The frontend includes 72 component tests and 22 browser tests.
+The frontend includes 107 automated Vitest tests and 22 browser tests.
 
 | Area | Tests |
 |---|---:|
 | Document intelligence interface | 38 |
 | AI assistant interface | 34 |
-| Total | 72 |
+| Account panel | 10 |
+| Authentication proxy | 25 |
+| Total | 107 |
 
 Tests cover both Italian and English interfaces.
 
@@ -106,6 +115,7 @@ Camera behavior depends on the device and browser.
 Canceling a request may not stop backend inference.
 Full-stack integration and cross-browser testing are pending.
 Automated component tests do not validate actual AI accuracy.
-Authentication and production security are not yet implemented.
+The account interface and authentication proxy are implemented.
+Live identity provider integration and production security are pending.
 
 Do not expose development services publicly.

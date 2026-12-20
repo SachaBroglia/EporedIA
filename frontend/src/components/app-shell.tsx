@@ -40,6 +40,10 @@ export default function AppShell({
       label: dictionary.navigation.documents,
       href: `/${locale}/documents`,
     },
+    {
+      label: "Account",
+      href: `/${locale}/account`,
+    },
   ];
 
   const plannedModules = [

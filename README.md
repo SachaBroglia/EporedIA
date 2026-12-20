@@ -686,7 +686,9 @@ and jsdom to validate user interface behavior.
 | AI assistant validation | 10 |
 | AI assistant responses | 12 |
 | AI assistant resilience | 12 |
-| Total | 72 |
+| Account panel | 10 |
+| Authentication proxy | 25 |
+| Total | 107 |
 
 Run the frontend tests from the repository root.
 
@@ -1004,6 +1006,7 @@ German and Portuguese.
 - [x] OIDC authorization code flow and secure provider integration
 - [x] Isolated authentication endpoints, secure cookies and CSRF protection
 - [x] Bounded authentication rate limiting and automatic expired-session cleanup
+- [x] Multilingual account interface and frontend authentication proxy
 - [x] Restricted database runtime role and transaction-scoped tenant context
 - [x] Continuous integration
 - [x] Frontend automated testing infrastructure
@@ -1076,7 +1079,7 @@ German and Portuguese.
 - Frontend automated tests use simulated API responses.
 - Full-stack integration and cross-browser testing are pending.
 - Camera acquisition depends on browser and device capabilities.
-- Live login, browser session integration and production security are not implemented.
+- Live identity provider integration, full browser authentication validation and production security are pending.
 - Native mobile and desktop applications are not yet available.
 
 ## Privacy and Security
@@ -1104,7 +1107,7 @@ System instructions and structured response validation
 reduce some risks, but do not provide comprehensive
 protection against prompt injection or malicious documents.
 
-No authentication, persistent document access controls
+No enforced authentication for AI and document endpoints, persistent document access controls
 or production-grade request throttling are implemented.
 
 The API must not be exposed publicly until appropriate
