@@ -1,8 +1,9 @@
-# Authentication foundation — Phase 6.39A
+# Authentication foundation — Phase 6.39A–B
 
 This step implements offline, server-side verification of OpenID Connect
-ID tokens and exact identity resolution in PostgreSQL. It does not expose
-login routes, create sessions, or protect any existing HTTP endpoint yet.
+ID tokens, exact identity resolution, single-use login attempts and
+revocable server-side identity sessions in PostgreSQL. It does not expose
+login routes, deliver browser cookies, or protect existing HTTP endpoints yet.
 Use synthetic development data only.
 
 ## Deployment direction
@@ -23,9 +24,8 @@ requirements remain separate from this step.
 ## Verification primitive
 
 `backend.app.auth.oidc` generates independent server-side state, nonce and
-PKCE verifier values. The code challenge uses S256. The caller must store
-the challenge in a bounded, single-use server-side login attempt and
-atomically consume it. Generating values alone does not stop replay.
+PKCE verifier values. The code challenge uses S256. The callback must use the single-use attempt storage described below.
+Generating values alone does not stop replay.
 
 `verify_id_token` is for the ID token from a trusted provider's HTTPS
 token endpoint during the authorization-code callback. It is not a
@@ -75,18 +75,89 @@ identities do not create profiles or memberships. An identified user must
 still select a company with an active membership and obtain a fresh
 operation-specific authorization decision.
 
+## Phase 6.39B — Private login attempts and identity sessions
+
+Migration `0006` adds two private tables and an independent authentication
+revision on each user. The database runtime retains read-only metadata
+access. Provisioning grants no direct authentication-table access; the
+application helper rejects accidental table or column privileges. Five explicitly granted, narrowly
+defined SECURITY DEFINER SQL functions handle creation and consumption
+of attempts and issuance, validation and revocation of sessions. They bind
+schema-qualified relations at migration time, pin their search path, and
+revoke PUBLIC execution. They do not authenticate an untrusted caller:
+the runtime database login remains a trusted backend credential.
+
+`begin_login` generates state, nonce, PKCE verifier and an independent
+256-bit browser binding. Only SHA-256 digests of the state and browser
+binding are persisted. The nonce and verifier are short-lived sensitive
+server-side values and are stored directly in the private table because
+the callback must recover them for verification and token exchange.
+Never include them in logs, browser storage, AI prompts or the response
+body. The state and PKCE challenge are intended for the authorization
+request; the browser binding is intended for a dedicated secure cookie.
+No cookie or actual redirect is implemented here.
+
+`consume_login` checks both provided state and browser cookie binding and
+deletes the matching unexpired row in one database statement. A wrong
+binding does not consume another browser's attempt. The attempt expires
+after five minutes. Consumption commits before the future token exchange;
+even an exchange failure requires a new attempt. A concurrent replay can
+have at most one successful consumption. The caller must pass the nonce
+and verifier from that consumed record to the same configured provider
+flow and not accept substitutes from the browser.
+
+`issue_session` is internal to the trusted callback after successful
+OIDC verification. It generates an independent 256-bit opaque secret,
+stores only its SHA-256 digest, and resolves an exact, active identity in
+the same statement that inserts the session. A UUID, email, provider
+access token, or provider ID token is not an application session secret.
+Neither a typed Python identity nor possession of a runtime DB credential
+is a substitute for verification of the provider response.
+
+`authenticate_session` rechecks the active user and authentication revision
+and touches the stored activity timestamp in a committed statement. The
+development policy expires a session after 30 minutes idle or eight hours
+absolute, whichever is earlier. The absolute expiry is not extended. The
+database clock determines expiry; do not extend a session based on
+client-side times. `revoke_session` invalidates the supplied secret on the
+server. A newly issued session always has a new secret. A user can have
+multiple independent sessions. Disablement and re-enablement rotate the
+user authentication revision, so old sessions cannot become valid again.
+An authorized owner-side revision rotation invalidates all sessions for
+that user. The existing immutable issuer/subject policy remains in force.
+
+A valid session establishes **identity only**, not a company selection or
+authorization. It does not cache business permissions. After successful
+authentication, `tenant_session` and the action-specific permission
+checks must still evaluate the current membership and resource ownership.
+A membership suspension denies access to that company but need not log
+the person out of another company. Authentication and operation checks
+must be performed for each protected request, including result delivery.
+A check cannot retroactively cancel an operation already in progress;
+sensitive writes will need transaction-specific revocation and concurrency
+rules. Provider-side suspension/logout propagation is not implemented.
+
+Expired and revoked rows are denied immediately, even when they remain
+stored. Before enabling login routes, implement bounded scheduled deletion
+of expired attempts and terminal sessions, plus rate limiting. Keep
+authentication data, database credentials and backups private and encrypted
+according to the deployment model. The raw nonce/verifier are not encrypted
+by this migration; no credentials should ever be logged. Limit pending
+attempts and avoid session secrets in error reports. No live credentials
+or provider tokens are required for these tests.
+
 ## Next steps before enabling access
 
 - Configure a trusted provider, exact issuer and client, allowlisted
   redirect URI, TLS discovery and token exchange with safe key rotation.
-- Store and atomically consume pending login attempts; validate state,
-  PKCE and nonce against the same attempt and reject callback replay.
-- Add revocable server sessions with opaque high-entropy secrets stored
-  as digests, idle and absolute expiry, separately scoped membership
-  revision and revalidation on every request.
-- Rotate session identifiers on privilege and company changes. Implement
-  logout, CSRF defenses, secure HttpOnly cookies, rate limits, recovery
-  and audit without logging raw credentials or tokens.
+- Integrate the callback with the committed login attempt, browser binding,
+  safe provider exchange, nonce verification and session issuance.
+- Add secure cookie transport, logout, CSRF defenses, bounded expiry cleanup,
+  rate limits, provider-side revocation, recovery and audit. Rotate session
+  identifiers at authentication and future privilege/context transitions.
+- Connect every authenticated request to live session validation and
+  separately scoped membership revision checks. Do not log raw credentials
+  or tokens.
 - Replace unprotected AI and document endpoint access with authenticated
   server-side authorization. Validate provider outage, account suspension
   and cross-company denial before any real-data deployment.
@@ -99,15 +170,17 @@ Install the pinned dependencies from requirements.txt and
 requirements-dev.txt. Run:
 
 ```bash
-python -m pytest -q tests/test_oidc.py
+python -m pytest -q tests/test_oidc.py tests/test_auth_sessions.py
 bash scripts/dev_database.sh
 ```
 
 Unit tests generate disposable signing keys and synthetic signed tokens.
 The PostgreSQL suite uses real owner/runtime logins in disposable schemas.
 No provider credentials, external provider or production identity data
-are needed. Live integration, session attacks and the actual browser
-callback must be tested separately in later steps.
+are needed. The suite now checks concurrent consumption, idle and absolute
+expiry, revocation, disabled/reactivated users, denied credential-table
+access and live membership checks. Browser callback and cookie security,
+provider integration and full-stack authorization still require tests.
 
 ## References
 
@@ -115,3 +188,5 @@ callback must be tested separately in later steps.
 - [JWT Best Current Practices — RFC 8725](https://www.rfc-editor.org/rfc/rfc8725)
 - [PKCE — RFC 7636](https://www.rfc-editor.org/rfc/rfc7636)
 - [PyJWT usage](https://pyjwt.readthedocs.io/en/latest/usage.html)
+- [OWASP Session Management Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html)
+- [PostgreSQL CREATE FUNCTION security guidance](https://www.postgresql.org/docs/16/sql-createfunction.html)

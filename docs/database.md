@@ -231,3 +231,22 @@ application wrapper. As with the tenant context variables, the database
 runtime login is a trusted service credential, never a user credential.
 See [authentication foundation](authentication.md). Existing HTTP
 routes remain unprotected pending the next implementation steps.
+
+
+## Phase 6.39B — Authentication persistence
+
+Migration `0006` adds `auth_login_attempts`, `auth_sessions` and a user
+authentication revision. Do not grant the runtime direct table or column
+access to these two tables. Its explicit grants now also include five
+narrow authentication functions (see [authentication foundation](authentication.md)).
+The same provisioning command grants them after migration, and runtime
+verification rejects direct privileges to either private table.
+
+The immutable identity policy remains unchanged. User deactivation or
+reactivation rotates the authentication revision; changing display language
+does not. Membership revisions remain separate and continue to determine
+company authorization. The private tables store secret digests, timing
+metadata and short-lived callback values. They are not document storage.
+No HTTP route calls the new functions yet. Before deployment, complete
+provider integration, cookie protections, authorization, expiration cleanup,
+rate limits, secret-handling and audit controls.

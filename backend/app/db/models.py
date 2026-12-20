@@ -57,6 +57,9 @@ class User(Entity, Base):
     issuer: Mapped[str] = mapped_column(sa.String(512, collation="C"))
     subject: Mapped[str] = mapped_column(sa.String(255, collation="C"))
     language: Mapped[str] = mapped_column(sa.String(2), server_default="it")
+    auth_revision: Mapped[UUID] = mapped_column(
+        server_default=sa.text("gen_random_uuid()"), server_onupdate=sa.FetchedValue()
+    )
 
 
 class Membership(Base):
@@ -190,3 +193,56 @@ class RoleAssignment(Base):
     role_id: Mapped[UUID]
     scope: Mapped[str] = mapped_column(sa.String(16))
     site_id: Mapped[UUID | None]
+
+
+class LoginAttempt(Base):
+    """Short-lived server-side login values, never directly readable by runtime."""
+
+    __tablename__ = "auth_login_attempts"
+    __table_args__ = (
+        sa.CheckConstraint(
+            "octet_length(state_hash) = 32 AND octet_length(browser_hash) = 32",
+            name="ck_auth_login_hashes",
+        ),
+        sa.CheckConstraint(
+            "nonce ~ '^[A-Za-z0-9_-]{43}$' AND code_verifier ~ '^[A-Za-z0-9_-]{43}$'",
+            name="ck_auth_login_values",
+        ),
+        sa.CheckConstraint("expires_at > created_at", name="ck_auth_login_expiry"),
+        sa.Index("ix_auth_login_expiry", "expires_at"),
+    )
+
+    state_hash: Mapped[bytes] = mapped_column(sa.LargeBinary, primary_key=True)
+    browser_hash: Mapped[bytes] = mapped_column(sa.LargeBinary)
+    nonce: Mapped[str] = mapped_column(sa.String(43))
+    code_verifier: Mapped[str] = mapped_column(sa.String(43))
+    created_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True))
+
+
+class AuthSession(Base):
+    """Identity-only session. Membership and operation authorization are separate."""
+
+    __tablename__ = "auth_sessions"
+    __table_args__ = (
+        sa.CheckConstraint(
+            "octet_length(token_hash) = 32", name="ck_auth_session_hash"
+        ),
+        sa.CheckConstraint(
+            "created_at <= last_seen_at AND last_seen_at <= expires_at "
+            "AND created_at < expires_at",
+            name="ck_auth_session_times",
+        ),
+        sa.Index("ix_auth_session_user", "user_id"),
+        sa.Index("ix_auth_session_expiry", "expires_at"),
+    )
+
+    token_hash: Mapped[bytes] = mapped_column(sa.LargeBinary, primary_key=True)
+    user_id: Mapped[UUID] = mapped_column(
+        sa.ForeignKey("users.id", ondelete="RESTRICT")
+    )
+    user_revision: Mapped[UUID]
+    created_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True))
+    last_seen_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))

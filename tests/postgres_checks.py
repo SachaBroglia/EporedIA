@@ -1,6 +1,10 @@
 """Opt-in integration suite. Run python -m pytest -q tests/postgres_checks.py."""
 
+from base64 import urlsafe_b64encode
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
 from pathlib import Path
+from threading import Barrier
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -12,12 +16,15 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.app.auth.oidc import VerifiedIdentity
+from backend.app.auth.sessions import new_secret, secret_digest
 from backend.app.db.authorization import authorized_action_revision
 from backend.app.db.connection import database_url
 from backend.app.db.identities import resolve_verified_user
 from backend.app.db.memberships import active_membership_revision
 from backend.app.db.models import (
+    AuthSession,
     Company,
+    LoginAttempt,
     Membership,
     Permission,
     Role,
@@ -27,10 +34,19 @@ from backend.app.db.models import (
     User,
 )
 from backend.app.db.runtime import (
+    AUTH_FUNCTIONS,
+    PRIVATE_AUTH_TABLES,
     TENANT_TABLES,
     grant_runtime_reads,
     tenant_session,
     verify_runtime,
+)
+from backend.app.db.sessions import (
+    authenticate_session,
+    begin_login,
+    consume_login,
+    issue_session,
+    revoke_session,
 )
 
 
@@ -1174,3 +1190,388 @@ def test_identity_lookup_rejects_owner_login(isolated_runtime):
             isolated_runtime.owner,
             VerifiedIdentity("https://demo.invalid", "Marta", None),
         )
+
+
+def login_as_marta(env):
+    credential = issue_session(
+        env.runtime, VerifiedIdentity("https://demo.invalid", "Marta", None)
+    )
+    assert credential is not None
+    return credential.token
+
+
+def test_pending_login_persists_only_binding_and_state_digests(isolated_runtime):
+    env = isolated_runtime
+    pending = begin_login(env.runtime)
+    with Session(env.owner) as s:
+        row = s.scalars(sa.select(LoginAttempt)).one()
+        assert row.state_hash == secret_digest(pending.challenge.state)
+        assert row.browser_hash == secret_digest(pending.browser_binding)
+        assert row.nonce == pending.challenge.nonce
+        assert row.code_verifier == pending.challenge.code_verifier
+        assert (row.expires_at - row.created_at).total_seconds() == 300
+    assert (
+        consume_login(
+            env.runtime,
+            state=pending.challenge.state,
+            browser_binding=pending.browser_binding,
+        )
+        == pending.challenge
+    )
+    with Session(env.owner) as s:
+        assert s.scalar(sa.select(sa.func.count()).select_from(LoginAttempt)) == 0
+
+
+def test_login_replay_rejected_after_commit(isolated_runtime):
+    env = isolated_runtime
+    pending = begin_login(env.runtime)
+    arguments = {
+        "state": pending.challenge.state,
+        "browser_binding": pending.browser_binding,
+    }
+    assert consume_login(env.runtime, **arguments) == pending.challenge
+    assert consume_login(env.runtime, **arguments) is None
+
+
+def test_login_binding_from_another_attempt_cannot_consume(isolated_runtime):
+    env = isolated_runtime
+    first, second = begin_login(env.runtime), begin_login(env.runtime)
+    assert (
+        consume_login(
+            env.runtime,
+            state=first.challenge.state,
+            browser_binding=second.browser_binding,
+        )
+        is None
+    )
+    assert (
+        consume_login(
+            env.runtime,
+            state=first.challenge.state,
+            browser_binding=first.browser_binding,
+        )
+        == first.challenge
+    )
+    assert (
+        consume_login(
+            env.runtime,
+            state=second.challenge.state,
+            browser_binding=second.browser_binding,
+        )
+        == second.challenge
+    )
+
+
+def test_expired_login_refused(isolated_runtime):
+    env = isolated_runtime
+    pending = begin_login(env.runtime)
+    with env.owner.begin() as conn:
+        conn.execute(sa.text("""
+            UPDATE auth_login_attempts
+            SET created_at = now() - interval '6 minutes',
+                expires_at = now() - interval '1 minute'
+        """))
+    assert (
+        consume_login(
+            env.runtime,
+            state=pending.challenge.state,
+            browser_binding=pending.browser_binding,
+        )
+        is None
+    )
+
+
+def test_concurrent_login_consumption_has_exactly_one_winner(isolated_runtime):
+    env = isolated_runtime
+    pending = begin_login(env.runtime)
+    with env.runtime.connect() as conn:
+        schema = conn.scalar(sa.text("SELECT current_schema()"))
+    engine = sa.create_engine(
+        env.runtime.url,
+        hide_parameters=True,
+        pool_size=2,
+        max_overflow=0,
+        connect_args={"options": f"-c search_path={schema}"},
+    )
+    barrier = Barrier(2)
+
+    def consume():
+        barrier.wait(timeout=10)
+        return consume_login(
+            engine,
+            state=pending.challenge.state,
+            browser_binding=pending.browser_binding,
+        )
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            jobs = [pool.submit(consume) for _ in range(2)]
+            results = [job.result(timeout=20) for job in jobs]
+        assert results.count(pending.challenge) == 1
+        assert results.count(None) == 1
+    finally:
+        engine.dispose()
+
+
+def test_session_keeps_only_hash_and_exact_identity(isolated_runtime):
+    env = isolated_runtime
+    token = login_as_marta(env)
+    with Session(env.owner) as s:
+        row = s.scalars(sa.select(AuthSession)).one()
+        assert row.token_hash == secret_digest(token)
+        assert row.user_id == env.ids.marta
+        assert row.user_revision == s.get(User, env.ids.marta).auth_revision
+        assert row.last_seen_at == row.created_at
+        assert row.revoked_at is None
+        assert (row.expires_at - row.created_at).total_seconds() == 8 * 3600
+    assert authenticate_session(env.runtime, token) == env.ids.marta
+    with Session(env.runtime) as s:
+        for table in TENANT_TABLES:
+            assert s.scalar(sa.text(f"SELECT count(*) FROM {table}")) == 0
+
+
+@pytest.mark.parametrize(
+    "issuer,subject",
+    [
+        ("https://other.invalid", "Marta"),
+        ("https://demo.invalid", "marta"),
+        ("https://demo.invalid", "Unknown"),
+    ],
+)
+def test_session_refuses_unknown_exact_identity(isolated_runtime, issuer, subject):
+    env = isolated_runtime
+    assert issue_session(env.runtime, VerifiedIdentity(issuer, subject, None)) is None
+    with Session(env.owner) as s:
+        assert s.scalar(sa.select(sa.func.count()).select_from(AuthSession)) == 0
+
+
+def test_cannot_issue_session_for_disabled_user(isolated_runtime):
+    env = isolated_runtime
+    with env.owner.begin() as conn:
+        conn.execute(
+            sa.update(User).where(User.id == env.ids.marta).values(active=False)
+        )
+    assert (
+        issue_session(
+            env.runtime, VerifiedIdentity("https://demo.invalid", "Marta", None)
+        )
+        is None
+    )
+
+
+def test_session_creation_rejects_unverified_value(isolated_runtime):
+    with pytest.raises(TypeError, match="verified identity"):
+        issue_session(isolated_runtime.runtime, isolated_runtime.ids.marta)
+
+
+def test_separate_sessions_and_idempotent_revocation(isolated_runtime):
+    env = isolated_runtime
+    first, second = login_as_marta(env), login_as_marta(env)
+    assert first != second
+    assert revoke_session(env.runtime, first)
+    assert authenticate_session(env.runtime, first) is None
+    assert not revoke_session(env.runtime, first)
+    assert authenticate_session(env.runtime, second) == env.ids.marta
+
+
+def test_unknown_session_cannot_authenticate_or_revoke(isolated_runtime):
+    env = isolated_runtime
+    token = login_as_marta(env)
+    unknown = new_secret()
+    assert authenticate_session(env.runtime, unknown) is None
+    assert not revoke_session(env.runtime, unknown)
+    assert authenticate_session(env.runtime, token) == env.ids.marta
+
+
+def test_hash_is_not_a_valid_bearer_credential(isolated_runtime):
+    env = isolated_runtime
+    token = login_as_marta(env)
+    digest_token = urlsafe_b64encode(secret_digest(token)).rstrip(b"=").decode("ascii")
+    assert authenticate_session(env.runtime, digest_token) is None
+    assert not revoke_session(env.runtime, digest_token)
+    assert authenticate_session(env.runtime, token) == env.ids.marta
+
+
+def test_idle_expiry_does_not_refresh_expired_session(isolated_runtime):
+    env = isolated_runtime
+    token = login_as_marta(env)
+    with env.owner.begin() as conn:
+        conn.execute(sa.text("""
+            UPDATE auth_sessions
+            SET created_at = now() - interval '1 hour',
+                last_seen_at = now() - interval '31 minutes',
+                expires_at = now() + interval '7 hours'
+        """))
+    assert authenticate_session(env.runtime, token) is None
+    with Session(env.owner) as s:
+        row = s.scalars(sa.select(AuthSession)).one()
+        assert row.last_seen_at < s.scalar(sa.func.now()) - timedelta(minutes=30)
+
+
+def test_absolute_expiry_refuses_session_even_if_recently_active(isolated_runtime):
+    env = isolated_runtime
+    token = login_as_marta(env)
+    with env.owner.begin() as conn:
+        conn.execute(sa.text("""
+            UPDATE auth_sessions
+            SET created_at = now() - interval '9 hours',
+                last_seen_at = now() - interval '2 minutes',
+                expires_at = now() - interval '1 minute'
+        """))
+    assert authenticate_session(env.runtime, token) is None
+
+
+def test_session_touch_refreshes_idle_but_not_absolute_expiry(isolated_runtime):
+    env = isolated_runtime
+    token = login_as_marta(env)
+    with env.owner.begin() as conn:
+        before = conn.execute(sa.text("""
+            UPDATE auth_sessions
+            SET created_at = now() - interval '10 minutes',
+                last_seen_at = now() - interval '5 minutes',
+                expires_at = now() + interval '7 hours 50 minutes'
+            RETURNING last_seen_at, expires_at
+        """)).one()
+    assert authenticate_session(env.runtime, token) == env.ids.marta
+    with Session(env.owner) as s:
+        row = s.scalars(sa.select(AuthSession)).one()
+        assert row.last_seen_at > before.last_seen_at
+        assert row.expires_at == before.expires_at
+
+
+def test_disabling_and_reenabling_user_never_revives_old_sessions(isolated_runtime):
+    env = isolated_runtime
+    token = login_as_marta(env)
+    with env.owner.begin() as conn:
+        conn.execute(
+            sa.update(User).where(User.id == env.ids.marta).values(active=False)
+        )
+    assert authenticate_session(env.runtime, token) is None
+    with env.owner.begin() as conn:
+        conn.execute(
+            sa.update(User).where(User.id == env.ids.marta).values(active=True)
+        )
+    assert authenticate_session(env.runtime, token) is None
+    assert authenticate_session(env.runtime, login_as_marta(env)) == env.ids.marta
+
+
+def test_identity_reassignment_remains_forbidden(isolated_runtime):
+    env = isolated_runtime
+    token = login_as_marta(env)
+    with (
+        pytest.raises(IntegrityError, match="User identity cannot be reassigned"),
+        env.owner.begin() as conn,
+    ):
+        conn.execute(
+            sa.update(User).where(User.id == env.ids.marta).values(subject="NewMarta")
+        )
+    assert authenticate_session(env.runtime, token) == env.ids.marta
+
+
+def test_explicit_revision_rotation_revokes_all_user_sessions(isolated_runtime):
+    env = isolated_runtime
+    first, second = login_as_marta(env), login_as_marta(env)
+    other = issue_session(
+        env.runtime, VerifiedIdentity("https://demo.invalid", "Luca", None)
+    )
+    assert other is not None
+    with env.owner.begin() as conn:
+        conn.execute(
+            sa.update(User)
+            .where(User.id == env.ids.marta)
+            .values(auth_revision=uuid4())
+        )
+    assert authenticate_session(env.runtime, first) is None
+    assert authenticate_session(env.runtime, second) is None
+    assert authenticate_session(env.runtime, other.token) == env.ids.luca
+
+
+def test_display_language_change_does_not_rotate_auth_revision(isolated_runtime):
+    env = isolated_runtime
+    token = login_as_marta(env)
+    with env.owner.begin() as conn:
+        conn.execute(
+            sa.update(User).where(User.id == env.ids.marta).values(language="en")
+        )
+    assert authenticate_session(env.runtime, token) == env.ids.marta
+
+
+def test_membership_revocation_still_denies_tenant_session(isolated_runtime):
+    env = isolated_runtime
+    token = login_as_marta(env)
+    with env.owner.begin() as conn:
+        conn.execute(
+            sa.update(Membership)
+            .where(
+                Membership.user_id == env.ids.marta, Membership.company_id == env.ids.a
+            )
+            .values(status="suspended")
+        )
+    identity = authenticate_session(env.runtime, token)
+    assert identity == env.ids.marta
+    with (
+        pytest.raises(PermissionError, match="No active company membership"),
+        tenant_session(env.runtime, user_id=identity, company_id=env.ids.a),
+    ):
+        pytest.fail("Suspended company accepted.")
+    with tenant_session(env.runtime, user_id=identity, company_id=env.ids.b) as s:
+        assert visible_ids(s, Company) == {env.ids.b}
+
+
+@pytest.mark.parametrize("table", PRIVATE_AUTH_TABLES)
+@pytest.mark.parametrize("operation", ["SELECT * FROM", "DELETE FROM", "TRUNCATE"])
+def test_runtime_cannot_directly_access_auth_tables(isolated_runtime, table, operation):
+    with pytest.raises(DBAPIError) as exc, Session(isolated_runtime.runtime) as s:
+        s.execute(sa.text(f"{operation} {table}"))
+    assert exc.value.orig.sqlstate == "42501"
+
+
+@pytest.mark.parametrize(
+    "grant", ["SELECT ON auth_sessions", "SELECT (nonce) ON auth_login_attempts"]
+)
+def test_runtime_refuses_accidental_secret_privileges(isolated_runtime, grant):
+    env = isolated_runtime
+    with env.owner.begin() as conn:
+        name = conn.dialect.identifier_preparer.quote_identifier(
+            env.runtime.url.username
+        )
+        conn.exec_driver_sql(f"GRANT {grant} TO {name}")
+    with pytest.raises(RuntimeError, match="private authentication tables"):
+        begin_login(env.runtime)
+
+
+def test_all_auth_functions_are_private_and_search_path_pinned(isolated_runtime):
+    with isolated_runtime.owner.connect() as conn:
+        for signature in AUTH_FUNCTIONS:
+            result = conn.execute(
+                sa.text("""
+                SELECT p.prosecdef, p.proconfig,
+                    EXISTS (
+                        SELECT 1 FROM aclexplode(p.proacl) acl
+                        WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE'
+                    ) AS public_execute
+                FROM pg_proc p WHERE p.oid = CAST(:signature AS regprocedure)
+            """),
+                {"signature": signature},
+            ).one()
+            assert result.prosecdef
+            assert "search_path=pg_catalog, pg_temp" in result.proconfig
+            assert not result.public_execute
+
+
+def test_authentication_operations_reject_owner(isolated_runtime):
+    env = isolated_runtime
+    state = new_secret()
+    binding = new_secret()
+    calls = [
+        lambda: begin_login(env.owner),
+        lambda: consume_login(env.owner, state=state, browser_binding=binding),
+        lambda: issue_session(
+            env.owner, VerifiedIdentity("https://demo.invalid", "Marta", None)
+        ),
+        lambda: authenticate_session(env.owner, state),
+        lambda: revoke_session(env.owner, state),
+    ]
+    for call in calls:
+        with pytest.raises(RuntimeError, match="Unsafe|row security|read only"):
+            call()

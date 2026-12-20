@@ -634,7 +634,8 @@ python -m pytest -v
 | RAG answer generator | 17 |
 | RAG API | 14 |
 | OIDC identity verification | 61 |
-| Total | 289 |
+| Authentication session management | 14 |
+| Total | 303 |
 
 Tests cover:
 
@@ -995,6 +996,7 @@ German and Portuguese.
 - [x] Company-scoped roles and permissions (database foundation)
 - [x] PostgreSQL row-level security for tenant metadata
 - [x] OpenID Connect identity verification and secure user mapping
+- [x] Persistent single-use login attempts and revocable server-side sessions
 - [x] Restricted database runtime role and transaction-scoped tenant context
 - [x] Continuous integration
 - [x] Frontend automated testing infrastructure
@@ -1067,7 +1069,7 @@ German and Portuguese.
 - Frontend automated tests use simulated API responses.
 - Full-stack integration and cross-browser testing are pending.
 - Camera acquisition depends on browser and device capabilities.
-- Live authentication, session management and production security are not implemented.
+- Live login, browser session integration and production security are not implemented.
 - Native mobile and desktop applications are not yet available.
 
 ## Privacy and Security

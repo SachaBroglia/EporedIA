@@ -21,6 +21,15 @@ TENANT_TABLES = (
     "role_permissions",
 )
 READ_TABLES = (*TENANT_TABLES, "permissions")
+PRIVATE_AUTH_TABLES = ("auth_login_attempts", "auth_sessions")
+AUTH_FUNCTIONS = (
+    "resolve_verified_user(text, text)",
+    "auth_store_attempt(bytea, bytea, text, text)",
+    "auth_consume_attempt(bytea, bytea)",
+    "auth_issue_session(bytea, text, text)",
+    "auth_touch_session(bytea)",
+    "auth_revoke_session(bytea)",
+)
 
 
 def runtime_engine(variable: str = "EPOREDIA_RUNTIME_DATABASE_URL") -> Engine:
@@ -34,8 +43,8 @@ def grant_runtime_reads(connection: Connection, *, schema: str, role: str) -> No
     """Owner-only provisioning for an existing dedicated development role.
 
     Identifiers are quoted. Runtime login creation and credential handling
-    are separate. Grant reads and the narrow identity lookup only; no
-    write permission or role membership is granted.
+    are separate. Grant metadata reads and narrow auth functions only; no
+    direct table writes, secret table reads or role membership is granted.
     """
     attrs = connection.execute(
         sa.text("""
@@ -57,9 +66,16 @@ def grant_runtime_reads(connection: Connection, *, schema: str, role: str) -> No
     connection.exec_driver_sql(f"GRANT USAGE ON SCHEMA {schema_sql} TO {role_sql}")
     connection.exec_driver_sql(f"REVOKE ALL ON TABLE {tables_sql} FROM {role_sql}")
     connection.exec_driver_sql(f"GRANT SELECT ON TABLE {tables_sql} TO {role_sql}")
-    lookup = f"{schema_sql}.resolve_verified_user(text, text)"
-    connection.exec_driver_sql(f"REVOKE ALL ON FUNCTION {lookup} FROM {role_sql}")
-    connection.exec_driver_sql(f"GRANT EXECUTE ON FUNCTION {lookup} TO {role_sql}")
+    for table in PRIVATE_AUTH_TABLES:
+        qualified = f"{schema_sql}.{quote(table)}"
+        connection.exec_driver_sql(f"REVOKE ALL ON TABLE {qualified} FROM {role_sql}")
+    for signature in AUTH_FUNCTIONS:
+        name, arguments = signature.split("(", 1)
+        function = f"{schema_sql}.{quote(name)}({arguments}"
+        connection.exec_driver_sql(f"REVOKE ALL ON FUNCTION {function} FROM {role_sql}")
+        connection.exec_driver_sql(
+            f"GRANT EXECUTE ON FUNCTION {function} TO {role_sql}"
+        )
 
 
 def verify_runtime(session: Session) -> None:
@@ -93,6 +109,19 @@ def verify_runtime(session: Session) -> None:
             raise RuntimeError("Runtime access must be read only.")
         if table in TENANT_TABLES and not rights.isolated:
             raise RuntimeError("Tenant row security is not active.")
+    for table in PRIVATE_AUTH_TABLES:
+        permitted = session.scalar(
+            sa.text("""
+                SELECT has_table_privilege(
+                    :table, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER'
+                ) OR has_any_column_privilege(
+                    :table, 'SELECT,INSERT,UPDATE,REFERENCES'
+                )
+            """),
+            {"table": table},
+        )
+        if permitted is not False:
+            raise RuntimeError("Runtime must not access private authentication tables.")
 
 
 @contextmanager
