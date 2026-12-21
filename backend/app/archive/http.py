@@ -11,6 +11,7 @@ from sqlalchemy.engine import Engine
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
 
+from backend.app.archive.ask import MAX_ASK_BODY, MAX_REPLY, ask_archive, parse_question
 from backend.app.archive.catalog import (
     MAX_CATALOG_BODY,
     CatalogQuery,
@@ -229,3 +230,24 @@ async def archive_download(
             "X-Eporedia-Version": str(decision.version),
         },
     )
+
+
+async def archive_ask(
+    request: Request, engine: Engine, store: ArchiveStore, token: str, context: UUID
+) -> Response:
+    try:
+        site = _optional_uuid(request, "x-eporedia-site")
+        await run_in_threadpool(authorize_archive_read, engine, token, context, site)
+        raw = await read_envelope(request, limit=MAX_ASK_BODY, timeout=10)
+        question = parse_question(raw)
+        answer = await run_in_threadpool(
+            ask_archive, engine, store, token, context, site, question
+        )
+        response = JSONResponse(answer)
+        if len(response.body) > MAX_REPLY:
+            raise UploadInputError(503)
+        return response
+    except UploadInputError as exc:
+        return JSONResponse(
+            {"error": "Archive request refused."}, status_code=exc.status
+        )

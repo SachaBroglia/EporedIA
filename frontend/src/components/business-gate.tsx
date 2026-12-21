@@ -253,6 +253,7 @@ export default function BusinessGate({ locale, children }: {
   return <BusinessAccess.Provider key={path + active.context}
     value={{ context: active.context, companyId: active.id,
       canUploadArchive: allowedModule(active.permissions, "archiveUpload"),
+      canAskArchive: allowedModule(active.permissions, "archiveAsk"),
       canDownloadArchive: allowedModule(active.permissions, "archiveDownload"), denied: workspace.denied }}>
     {children}
   </BusinessAccess.Provider>;

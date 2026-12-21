@@ -38,26 +38,32 @@ class DownloadDecision:
         return f"document-{self.version}.{EXTENSIONS[self.content_type]}"
 
 
-def _require_download(session, user, selected, site):
+def _require_download(session, user, selected, site, *, for_question):
     _require_read(session, user, selected, site)
-    revision = authorized_action_revision(
-        session,
-        user_id=user,
-        company_id=selected.company_id,
-        permission="archive.download",
-        scope="company" if site is None else "site",
-        site_id=site,
-    )
-    if revision != selected.selected_revision:
-        raise PermissionError
+    permissions = ["archive.download"]
+    if for_question:
+        permissions.extend(("archive.ask", "documents.ask"))
+    for permission in permissions:
+        revision = authorized_action_revision(
+            session,
+            user_id=user,
+            company_id=selected.company_id,
+            permission=permission,
+            scope="company" if site is None else "site",
+            site_id=site,
+        )
+        if revision != selected.selected_revision:
+            raise PermissionError
 
 
-def _decision(engine, token, context, site, document, version):
+def version_decision(
+    engine, token, context, site, document, version, *, for_question=False
+):
     with verified_session(engine, token) as (session, digest, user):
         session.execute(sa.text("SELECT set_config('statement_timeout', '5000', true)"))
         selected = _selected(session, digest, context)
         bind_tenant(session, user_id=user, company_id=selected.company_id)
-        _require_download(session, user, selected, site)
+        _require_download(session, user, selected, site, for_question=for_question)
         d, v = ArchiveDocument, ArchiveVersion
         statement = (
             sa.select(d.site_id, v.content_type, v.byte_size, v.sha256_digest)
@@ -77,7 +83,7 @@ def _decision(engine, token, context, site, document, version):
             raise PermissionError
         if _selected(session, digest, context) != selected:
             raise PermissionError
-        _require_download(session, user, selected, site)
+        _require_download(session, user, selected, site, for_question=for_question)
         return DownloadDecision(
             user,
             selected.company_id,
@@ -100,7 +106,14 @@ def download_document(
     version: UUID,
 ) -> tuple[DownloadDecision, bytes]:
     """No connection is held across encrypted storage I/O."""
-    decision = _decision(engine, token, context, site, document, version)
+    decision = version_decision(engine, token, context, site, document, version)
+    data = verified_bytes(store, decision)
+    if version_decision(engine, token, context, site, document, version) != decision:
+        raise PermissionError
+    return decision, data
+
+
+def verified_bytes(store: ArchiveStore, decision: DownloadDecision) -> bytes:
     data = store.read(
         ArchiveObject(decision.company, decision.version), decision.content
     )
@@ -110,6 +123,4 @@ def download_document(
         or sha256(data).digest() != decision.content.sha256_digest
     ):
         raise ArchiveIntegrityError
-    if _decision(engine, token, context, site, document, version) != decision:
-        raise PermissionError
-    return decision, data
+    return data

@@ -6,6 +6,7 @@ import { CONTEXT_HEADER } from "../lib/business-contract";
 import {
   CATALOG_PAGE_SIZE, parseCatalogPage, type CatalogCursor, type CatalogPage,
 } from "../lib/archive-catalog-contract";
+import ArchiveAsk from "./archive-ask";
 import ArchiveDownload from "./archive-download";
 import { catalogLabels } from "./archive-catalog-labels";
 import { useBusinessAccess } from "./business-context";
@@ -170,6 +171,10 @@ export default function ArchiveCatalog({ locale }: { locale: Locale }) {
             </tbody>
           </table>
         </div>}
+      {access.canAskArchive && page && page.documents.length > 0 && (
+        <ArchiveAsk key={access.context + ":" + page.documents.map((row) => row.version_id).join(",")}
+          locale={locale} documents={page.documents} />
+      )}
       {page && (page.next_cursor || query.trail.length > 0) && (
         <div className="flex flex-wrap items-center justify-between gap-3">
           <button type="button" className={secondary} disabled={!query.trail.length} onClick={() => {

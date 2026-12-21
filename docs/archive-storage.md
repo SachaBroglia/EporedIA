@@ -369,3 +369,57 @@ persistent audit logging, backup/restore, retention and legal preservation
 remain separate work. The UI currently accesses the latest ready version;
 a dedicated historical version browser is still pending. Use only
 synthetic data until the deployment controls are validated.
+
+## Phase 6.41F — Questions about selected versions
+
+The archive catalog can show an Italian or English question form for one
+or two explicit versions on the current page. The client sends document
+and version UUIDs, language and question. It never has to download the
+original and upload it again. The server builds a temporary index for
+each request. This feature does not pre-index the company archive.
+
+### Development configuration
+
+1. Apply migration 0012 and configure the protected business listener and
+   encrypted store as above. No existing role automatically gains access.
+2. Use synthetic documents. Verify the deployment of the existing RAG
+   generator, embedding service and OCR components before enabling access.
+   Require local model endpoints, disable external fallback and restrict
+   outbound traffic at deployment. The feature flag alone cannot enforce
+   network isolation or prevent model-side logging.
+3. Set `EPOREDIA_ARCHIVE_AI_ENABLED=1` on the business listener only and
+   restart it. Unset the variable and restart to disable requests.
+4. Assign `archive.read`, `archive.download`, `archive.ask` and
+   `documents.ask` to an authorized test role, then reselect the company.
+   Download permission is required because answers may reveal excerpts.
+   Upload rights are unnecessary. The catalog form follows the permission
+   snapshot. A disabled listener returns an unavailable result even if the
+   user still has grants. The UI currently uses company-wide scope.
+
+The browser route is POST `/api/archive/ask`. The protected service accepts
+POST `/archive/ask` with the same origin, session and context as the
+catalog, plus an optional site UUID. The server enforces the same scope
+for every item and permission. JSON is capped at 16 KiB, questions at
+2,000 characters, and replies at 256 KiB. Documents are subject to the
+archive size limit and existing extraction limits.
+
+All selected versions must be authorized and ready before object access.
+The service verifies bytes, rechecks authorization before extraction,
+after indexing and after answer generation, and holds no database
+connection across these operations. The indexer receives UUID-based
+filenames. Citations are bound to selected versions and checked against
+extracted page text after whitespace normalization. Unsupported excerpts
+fail closed. The UI warns when a comparison cites only one file.
+Matching source text cannot certify that an answer is factually correct.
+Cancellation discards browser results. In-flight model work may continue.
+
+### Manual acceptance check
+
+Use two distinct synthetic PDFs containing different invoice dates on
+page 1. Ask for the date on one invoice and expand the citation, then
+compare both. Check that the selected original, version and page match.
+Try an unrelated question, cancel during analysis and repeat after a
+company switch. Confirm that the old answer is absent and a catalog-only
+role cannot query the archive. Automated PostgreSQL tests simulate the
+index and model. Validate actual extraction, retrieval and local model
+behavior separately before using the feature in a demo.

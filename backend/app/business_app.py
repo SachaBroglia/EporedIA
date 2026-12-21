@@ -12,6 +12,7 @@ from starlette.concurrency import run_in_threadpool
 
 from backend.app.archive.config import load_archive_store
 from backend.app.archive.http import (
+    archive_ask,
     archive_check,
     archive_download,
     archive_list,
@@ -103,6 +104,7 @@ def protect_business_api(
             "/archive/read-check",
             "/archive/list",
             "/archive/download",
+            "/archive/ask",
         ):
             return _error(404)
         if path.startswith("/archive/") and archive_store is None:
@@ -143,6 +145,11 @@ def protect_business_api(
         if path == "/archive/list":
             with admission.reserve(AuthOperation.BUSINESS):
                 return await archive_list(request, engine, token, context)
+        if path == "/archive/ask":
+            if os.getenv("EPOREDIA_ARCHIVE_AI_ENABLED") != "1":
+                return _error(404)
+            with admission.reserve(AuthOperation.BUSINESS):
+                return await archive_ask(request, engine, archive_store, token, context)
         if path == "/archive/download":
             with admission.reserve(AuthOperation.BUSINESS):
                 return await archive_download(

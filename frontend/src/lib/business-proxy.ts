@@ -1,4 +1,5 @@
 /** Server-only transport primitives. Call only from server components/routes. */
+import { parseAnswer, parseQuestion } from "./archive-ask-contract";
 import {
   COMPANY_HEADER, CONTEXT_HEADER, PROTECTED_HEADER, SESSION_COOKIE,
   ARCHIVE_MAX_ENVELOPE, ARCHIVE_REQUEST_HEADER, ARCHIVE_SITE_HEADER,
@@ -378,6 +379,53 @@ export async function proxyArchiveDownload(
         [DOCUMENT_HEADER]: document,
         [VERSION_HEADER]: version,
       } });
+    } finally { await discard(upstream); }
+  } catch (error) {
+    return archiveFail(error instanceof Error && error.name === "TimeoutError" ? 504 : 503);
+  } finally {
+    if (admitted) archiveInFlight -= 1;
+  }
+}
+
+/** Send only a bounded question and archive references to the protected listener. */
+export async function proxyArchiveAsk(
+  request: Request, env: Env, send: Fetcher = fetch,
+): Promise<Response> {
+  let admitted = false;
+  try {
+    const auth = credentials(request, env, true);
+    if (auth instanceof Response) return auth;
+    if (request.headers.has(COMPANY_HEADER)) return archiveFail(403);
+    const site = request.headers.get(ARCHIVE_SITE_HEADER);
+    if (site !== null && !isUuid(site)) return archiveFail(400);
+    if (site) auth.headers.set(ARCHIVE_SITE_HEADER, site);
+    if (archiveInFlight >= 2) return archiveFail(429);
+    archiveInFlight += 1;
+    admitted = true;
+    const check = await send(new URL("/archive/read-check", auth.service),
+      requestOptions(request, auth.headers, 10000));
+    try {
+      const code = archiveStatus(check, 204);
+      if (code !== 204) return archiveFail(code);
+    } finally { await discard(check); }
+    const body = await readArchiveEnvelope(request, 16384, 10000);
+    if (body instanceof Response) return body;
+    let input;
+    try {
+      input = parseQuestion(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(body)));
+    } catch { return archiveFail(400); }
+    if (!input) return archiveFail(400);
+    const headers = new Headers(auth.headers);
+    headers.set("Content-Type", "application/json");
+    const upstream = await send(new URL("/archive/ask", auth.service), {
+      ...requestOptions(request, headers, 300000), body,
+    });
+    try {
+      const code = archiveStatus(upstream, 200);
+      if (code !== 200) return archiveFail(code);
+      const reply = parseAnswer(await boundedJson(upstream, 256 * 1024), input);
+      if (!reply) return archiveFail(503);
+      return Response.json(reply, { headers: { "Cache-Control": "no-store" } });
     } finally { await discard(upstream); }
   } catch (error) {
     return archiveFail(error instanceof Error && error.name === "TimeoutError" ? 504 : 503);

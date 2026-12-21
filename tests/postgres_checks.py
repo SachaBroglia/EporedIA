@@ -27,6 +27,7 @@ from pypdf import PdfWriter
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 
+from backend.app.archive import ask as archive_ask
 from backend.app.archive import catalog as archive_catalog
 from backend.app.archive import http as archive_http
 from backend.app.archive.storage import (
@@ -4434,3 +4435,264 @@ def test_download_requires_both_explicit_grants(download_lab, removed):
     lab.context = choose(lab.env, lab.token)
     assert post_download(lab).status_code == 403
     assert lab.observed.reads == 0
+
+
+def ask_pair(receipt):
+    return {
+        "document_id": str(receipt.document_id),
+        "version_id": str(receipt.version_id),
+    }
+
+
+@pytest.fixture
+def ask_lab(download_lab, monkeypatch):
+    lab = download_lab
+    monkeypatch.setenv("EPOREDIA_ARCHIVE_AI_ENABLED", "1")
+    business_grant(lab.env, "archive.ask", "documents.ask")
+    lab.context = choose(lab.env, lab.token)
+    lab.body = {
+        "documents": [ask_pair(lab.receipt)],
+        "question": "Scadenza?",
+        "language": "it",
+    }
+    lab.calls = []
+
+    def index(files):
+        assert lab.env.runtime.pool.checkedout() == 0
+        lab.calls.append("index")
+        assert all(data == lab.content for _, data in files)
+        return tuple(name for name, _ in files), {
+            name: {1: "Synthetic excerpt"} for name, _ in files
+        }
+
+    def generate(names, question):
+        assert lab.env.runtime.pool.checkedout() == 0
+        lab.calls.append("generate")
+        return SimpleNamespace(
+            insufficient_information=False,
+            answer="Synthetic answer",
+            citations=[
+                SimpleNamespace(
+                    filename=name,
+                    source_id=f"S{i}",
+                    page_number=1,
+                    text="Synthetic excerpt",
+                )
+                for i, name in enumerate(names, 1)
+            ],
+        )
+
+    monkeypatch.setattr(archive_ask, "_index", index)
+    monkeypatch.setattr(archive_ask, "_generate", generate)
+    return lab
+
+
+def post_ask(lab, **headers):
+    return lab.client.post(
+        "/archive/ask",
+        headers={"X-Eporedia-Context": str(lab.context), **headers},
+        json=lab.body,
+    )
+
+
+@pytest.mark.parametrize("language", ["it", "en"])
+def test_archive_ask_exact_version_and_scoped_citations(ask_lab, language):
+    lab = ask_lab
+    lab.body["language"] = language
+    response = post_ask(lab, **{"X-Eporedia-Site": str(lab.env.ids.ivrea)})
+    assert (
+        response.status_code == 200 and response.headers["cache-control"] == "no-store"
+    )
+    assert response.headers["x-eporedia-protected"] == "1"
+    assert response.json() == {
+        "company_id": str(lab.env.ids.a),
+        "documents": lab.body["documents"],
+        "language": language,
+        "answer": "Synthetic answer",
+        "insufficient_information": False,
+        "citations": [
+            {
+                **ask_pair(lab.receipt),
+                "source_id": "S1",
+                "page_number": 1,
+                "text": "Synthetic excerpt",
+            }
+        ],
+    }
+    assert lab.observed.reads == 1 and lab.observed.puts == 0
+    assert lab.calls == ["index", "generate"]
+
+
+def test_archive_ask_two_versions_same_original_name(ask_lab):
+    lab = ask_lab
+    business_grant(lab.env, "archive.upload")
+    lab.context = choose(lab.env, lab.token)
+    other = run_upload(lab, request_id=uuid4())
+    lab.body["documents"].append(ask_pair(other))
+    result = post_ask(lab)
+    assert result.status_code == 200
+    assert [item["version_id"] for item in result.json()["citations"]] == [
+        str(lab.receipt.version_id),
+        str(other.version_id),
+    ]
+    assert lab.observed.reads == 2 and lab.calls == ["index", "generate"]
+
+
+@pytest.mark.parametrize(
+    "permission", ["archive.read", "archive.download", "archive.ask", "documents.ask"]
+)
+def test_archive_ask_requires_each_permission(ask_lab, permission):
+    lab = ask_lab
+    with lab.env.owner.begin() as conn:
+        conn.execute(
+            sa.delete(RolePermission).where(
+                RolePermission.role_id == lab.env.ids.reader,
+                RolePermission.permission_code == permission,
+            )
+        )
+    lab.context = choose(lab.env, lab.token)
+    assert post_ask(lab).status_code == 403
+    assert lab.observed.reads == 0 and not lab.calls
+
+
+@pytest.mark.parametrize(
+    "case", ["disabled", "foreign", "missing_second", "wrong_site", "stale", "revoked"]
+)
+def test_archive_ask_denied_before_any_object_read(ask_lab, monkeypatch, case):
+    lab = ask_lab
+    headers = {}
+    if case == "disabled":
+        monkeypatch.delenv("EPOREDIA_ARCHIVE_AI_ENABLED")
+    elif case == "foreign":
+        business_grant(
+            lab.env,
+            "archive.read",
+            "archive.download",
+            "archive.ask",
+            "documents.ask",
+            role=lab.env.ids.reviewer,
+        )
+        lab.context = choose(lab.env, lab.token, lab.env.ids.b)
+    elif case == "missing_second":
+        lab.body["documents"].append(
+            {"document_id": str(uuid4()), "version_id": str(uuid4())}
+        )
+    elif case == "wrong_site":
+        headers["X-Eporedia-Site"] = str(lab.env.ids.turin)
+    elif case == "stale":
+        lab.context = uuid4()
+    else:
+        assert revoke_session(lab.env.runtime, lab.token)
+    reply = post_ask(lab, **headers)
+    assert reply.status_code == {"disabled": 404, "revoked": 401}.get(case, 403)
+    assert set(reply.json()) == {"error"} and lab.observed.reads == 0 and not lab.calls
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["duplicate", "too_many", "invalid_id", "extra", "language", "empty", "large"],
+)
+def test_archive_ask_strict_selection_and_question(ask_lab, change):
+    lab = ask_lab
+    if change == "duplicate":
+        lab.body["documents"] *= 2
+    elif change == "too_many":
+        lab.body["documents"] *= 3
+    elif change == "invalid_id":
+        lab.body["documents"][0]["document_id"] = "not-a-uuid"
+    elif change == "extra":
+        lab.body["company_id"] = str(lab.env.ids.a)
+    elif change == "language":
+        lab.body["language"] = "unknown"
+    elif change == "empty":
+        lab.body["question"] = "   "
+    else:
+        lab.body["question"] = "x" * 17000
+    assert post_ask(lab).status_code == (413 if change == "large" else 400)
+    assert lab.observed.reads == 0 and not lab.calls
+
+
+@pytest.mark.parametrize("stage", ["read", "index", "generate"])
+def test_archive_ask_stops_on_company_switch(ask_lab, monkeypatch, stage):
+    lab = ask_lab
+    target = lab.observed if stage == "read" else archive_ask
+    name = "read" if stage == "read" else "_" + stage
+    original = getattr(target, name)
+
+    def switch(*args):
+        result = original(*args)
+        choose(lab.env, lab.token, lab.env.ids.b)
+        return result
+
+    monkeypatch.setattr(target, name, switch)
+    response = post_ask(lab)
+    assert response.status_code == 403 and set(response.json()) == {"error"}
+    assert (
+        lab.calls
+        == {"read": [], "index": ["index"], "generate": ["index", "generate"]}[stage]
+    )
+
+
+def test_archive_ask_withholds_result_on_revoke_during_generation(ask_lab, monkeypatch):
+    lab = ask_lab
+    generate = archive_ask._generate
+
+    def revoke(*args):
+        result = generate(*args)
+        assert revoke_session(lab.env.runtime, lab.token)
+        return result
+
+    monkeypatch.setattr(archive_ask, "_generate", revoke)
+    response = post_ask(lab)
+    assert response.status_code == 401 and set(response.json()) == {"error"}
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "wrong_file",
+        "bad_page",
+        "no_citations",
+        "model_error",
+        "invented",
+        "insufficient",
+    ],
+)
+def test_archive_ask_never_releases_unbound_evidence(ask_lab, monkeypatch, case):
+    lab = ask_lab
+    generate = archive_ask._generate
+
+    def changed(*args):
+        result = generate(*args)
+        if case == "wrong_file":
+            result.citations[0].filename = "foreign.pdf"
+        elif case == "bad_page":
+            result.citations[0].page_number = 99
+        elif case == "invented":
+            result.citations[0].text = "Fabricated excerpt"
+        elif case == "no_citations":
+            result.citations = []
+        elif case == "model_error":
+            raise RuntimeError("private")
+        else:
+            result.insufficient_information = True
+        return result
+
+    monkeypatch.setattr(archive_ask, "_generate", changed)
+    response = post_ask(lab)
+    if case == "insufficient":
+        assert response.status_code == 200
+        assert (
+            response.json()["insufficient_information"]
+            and not response.json()["citations"]
+        )
+    else:
+        assert response.status_code == 503 and set(response.json()) == {"error"}
+    assert "private" not in response.text and "Synthetic" not in response.text
+
+
+def test_archive_ask_integrity_failure_stops_before_extraction(ask_lab, monkeypatch):
+    lab = ask_lab
+    monkeypatch.setattr(lab.observed, "read", lambda *_: b"corrupted")
+    assert post_ask(lab).status_code == 503
+    assert not lab.calls
