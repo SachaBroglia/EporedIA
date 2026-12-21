@@ -9,7 +9,9 @@ export const catalogLabels = {
     scope: "Ambito", company: "Azienda", site: "Sede", undated: "—",
     previous: "Pagina precedente", next: "Pagina successiva",
     page: "Pagina", invoice: "Fattura", contract: "Contratto", receipt: "Ricevuta", other: "Altro",
-    notice: "Qui puoi consultare i dati dei documenti archiviati. Il download protetto sarà aggiunto successivamente.",
+    actions: "Azioni", download: "Scarica", downloading: "Verifica in corso…",
+    downloadFailed: "Download non riuscito. Riprova.",
+    notice: "Scarica i documenti originali solo su dispositivi autorizzati.",
   },
   en: {
     catalog: "Archived documents", add: "Upload a document",
@@ -21,6 +23,8 @@ export const catalogLabels = {
     scope: "Scope", company: "Company", site: "Site", undated: "—",
     previous: "Previous page", next: "Next page",
     page: "Page", invoice: "Invoice", contract: "Contract", receipt: "Receipt", other: "Other",
-    notice: "Browse archived document details here. Protected downloads will be added later.",
+    actions: "Actions", download: "Download", downloading: "Verifying…",
+    downloadFailed: "Download failed. Please try again.",
+    notice: "Download original documents only to authorized devices.",
   },
 } as const;

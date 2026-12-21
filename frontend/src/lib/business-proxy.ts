@@ -6,6 +6,8 @@ import {
 } from "./business-contract";
 import { CATALOG_MAX_BODY, CATALOG_MAX_RESPONSE, parseCatalogPage } from "./archive-catalog-contract";
 
+import { DOCUMENT_HEADER, VERSION_HEADER, downloadHeaders, readDownload } from "./archive-download-contract";
+
 type Env = Record<string, string | undefined>;
 type Work = "/generate" | "/rag/ask";
 type Fetcher = typeof fetch;
@@ -302,6 +304,80 @@ export async function proxyArchiveList(
       const page = parseCatalogPage(await boundedJson(upstream, CATALOG_MAX_RESPONSE), site ?? undefined);
       if (!page) return archiveFail(503);
       return Response.json(page, { headers: { "Cache-Control": "no-store" } });
+    } finally { await discard(upstream); }
+  } catch (error) {
+    return archiveFail(error instanceof Error && error.name === "TimeoutError" ? 504 : 503);
+  } finally {
+    if (admitted) archiveInFlight -= 1;
+  }
+}
+
+// Some server adapters represent an empty POST as a readable stream.
+async function emptyDownloadBody(request: Request): Promise<boolean> {
+  const reader = request.body?.getReader();
+  if (!reader) return true;
+  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(2000)]);
+  const cancel = () => { void reader.cancel().catch(() => undefined); };
+  signal.addEventListener("abort", cancel, { once: true });
+  try {
+    for (;;) {
+      signal.throwIfAborted();
+      const part = await reader.read();
+      signal.throwIfAborted();
+      if (part.done) return true;
+      if (part.value.byteLength) return false;
+    }
+  } catch {
+    return false;
+  } finally {
+    signal.removeEventListener("abort", cancel);
+    cancel();
+    reader.releaseLock();
+  }
+}
+
+/** Retrieve one verified attachment; never stream unvalidated upstream data. */
+export async function proxyArchiveDownload(
+  request: Request, env: Env, send: Fetcher = fetch,
+): Promise<Response> {
+  let admitted = false;
+  try {
+    const auth = credentials(request, env, true);
+    if (auth instanceof Response) return auth;
+    if (request.headers.has(COMPANY_HEADER)) return archiveFail(403);
+    const document = request.headers.get(DOCUMENT_HEADER);
+    const version = request.headers.get(VERSION_HEADER);
+    const site = request.headers.get(ARCHIVE_SITE_HEADER);
+    if (!isUuid(document) || !isUuid(version) || (site !== null && !isUuid(site)) ||
+        (request.headers.has("content-length") && request.headers.get("content-length") !== "0") ||
+        ["range", "if-range", "transfer-encoding", "content-encoding", ARCHIVE_REQUEST_HEADER]
+          .some((key) => request.headers.has(key))) return archiveFail(400);
+    if (site !== null) auth.headers.set(ARCHIVE_SITE_HEADER, site);
+    auth.headers.set(DOCUMENT_HEADER, document);
+    auth.headers.set(VERSION_HEADER, version);
+    if (archiveInFlight >= 2) return archiveFail(429);
+    archiveInFlight += 1;
+    admitted = true;
+    if (!await emptyDownloadBody(request)) return archiveFail(400);
+    const options = requestOptions(request, auth.headers, 30000);
+    const upstream = await send(new URL("/archive/download", auth.service), options);
+    try {
+      const code = archiveStatus(upstream, 200);
+      if (code !== 200) return archiveFail(code);
+      const info = downloadHeaders(upstream, document, version);
+      if (!info) return archiveFail(503);
+      const bytes = await readDownload(upstream, info.size, options.signal!);
+      return new Response(bytes, { headers: {
+        "Content-Type": "application/octet-stream",
+        "Content-Length": String(info.size),
+        "Content-Disposition": info.attachment,
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer",
+        [COMPANY_HEADER]: info.company,
+        [DOCUMENT_HEADER]: document,
+        [VERSION_HEADER]: version,
+      } });
     } finally { await discard(upstream); }
   } catch (error) {
     return archiveFail(error instanceof Error && error.name === "TimeoutError" ? 504 : 503);

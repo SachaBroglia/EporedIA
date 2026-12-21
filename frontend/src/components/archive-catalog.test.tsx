@@ -27,9 +27,9 @@ const first: CatalogPage = { company_id: company, documents: [row],
 const second: CatalogPage = { company_id: company, documents: [secondRow], next_cursor: null };
 const empty: CatalogPage = { company_id: company, documents: [], next_cursor: null };
 
-function mount(locale: "it" | "en", { workspace = false, canUpload = false, deny = vi.fn() } = {}) {
+function mount(locale: "it" | "en", { workspace = false, canUpload = false, canDownload = false, deny = vi.fn() } = {}) {
   const view = render(<BusinessAccess.Provider value={{
-    context, companyId: company, canUploadArchive: canUpload, denied: deny,
+    context, companyId: company, canUploadArchive: canUpload, canDownloadArchive: canDownload, denied: deny,
   }}>
     {workspace ? <ArchiveWorkspace locale={locale} /> : <ArchiveCatalog locale={locale} />}
   </BusinessAccess.Provider>);
@@ -189,4 +189,91 @@ it("refreshes the catalog after a confirmed upload", async () => {
   await screen.findByText(upload.success);
   await screen.findByText(row.title);
   expect(listCalls).toBe(2);
+});
+
+function downloadReply(companyId = company) {
+  return new Response(new Uint8Array(row.byte_size), { headers: {
+    "X-Eporedia-Company": companyId, "X-Eporedia-Document": id,
+    "X-Eporedia-Version": version, "Content-Type": "application/octet-stream",
+    "Content-Length": String(row.byte_size),
+    "Content-Disposition": 'attachment; filename="document-' + version + '.pdf"',
+  } });
+}
+
+it("allows a download-authorized user without upload rights to retrieve the exact original", async () => {
+  const fetchMock = vi.fn().mockResolvedValueOnce(Response.json(first))
+    .mockResolvedValueOnce(downloadReply());
+  vi.stubGlobal("fetch", fetchMock);
+  const create = vi.fn(() => "blob:synthetic");
+  const revoke = vi.fn();
+  const originalURL = URL;
+  class MockURL extends originalURL {
+    static createObjectURL = create;
+    static revokeObjectURL = revoke;
+  }
+  vi.stubGlobal("URL", MockURL);
+  let name = "";
+  const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+    name = this.download;
+  });
+  try {
+    const { t } = mount("it", { canDownload: true });
+    await screen.findByText(row.title);
+    fireEvent.click(screen.getByRole("button", { name: t.download + ": " + row.original_filename }));
+    await waitFor(() => expect(click).toHaveBeenCalledTimes(1));
+    expect(name).toBe(row.original_filename);
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenLastCalledWith("/api/archive/download", expect.objectContaining({
+      method: "POST", headers: { "X-Eporedia-Context": context,
+        "X-Eporedia-Document": id, "X-Eporedia-Version": version },
+    }));
+    await waitFor(() => expect(revoke).toHaveBeenCalledWith("blob:synthetic"), { timeout: 2000 });
+  } finally { click.mockRestore(); }
+});
+
+it("refuses a response for another company and permits retry", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(Response.json(first))
+    .mockResolvedValueOnce(downloadReply(another)));
+  const { t } = mount("en", { canDownload: true });
+  await screen.findByText(row.title);
+  const button = screen.getByRole("button", { name: t.download + ": " + row.original_filename });
+  fireEvent.click(button);
+  expect((await screen.findByRole("alert")).textContent).toBe(t.downloadFailed);
+  expect((button as HTMLButtonElement).disabled).toBe(false);
+});
+
+it("cancels the download when the selected catalog page is replaced", async () => {
+  let finish!: (response: Response) => void;
+  const waiting = new Promise<Response>((resolve) => { finish = resolve; });
+  const fetchMock = vi.fn().mockResolvedValueOnce(Response.json(first))
+    .mockReturnValueOnce(waiting).mockResolvedValueOnce(Response.json(second));
+  vi.stubGlobal("fetch", fetchMock);
+  const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  try {
+    const { t } = mount("it", { canDownload: true });
+    await screen.findByText(row.title);
+    fireEvent.click(screen.getByRole("button", { name: t.download + ": " + row.original_filename }));
+    fireEvent.click(screen.getByRole("button", { name: t.next }));
+    await screen.findByText(secondRow.title);
+    expect(fetchMock.mock.calls[1][1].signal.aborted).toBe(true);
+    await act(async () => { finish(downloadReply()); });
+    expect(click).not.toHaveBeenCalled();
+  } finally { click.mockRestore(); }
+});
+
+it("invalidates the workspace if download authorization is refused", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(Response.json(first))
+    .mockResolvedValueOnce(new Response(null, { status: 403 })));
+  const { t, deny } = mount("en", { canDownload: true });
+  await screen.findByText(row.title);
+  fireEvent.click(screen.getByRole("button", { name: t.download + ": " + row.original_filename }));
+  await waitFor(() => expect(deny).toHaveBeenCalledWith(403));
+});
+
+
+it("does not offer downloads to a catalog-only user", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(Response.json(first)));
+  const { t } = mount("it");
+  await screen.findByText(row.title);
+  expect(screen.queryByRole("button", { name: t.download + ": " + row.original_filename })).toBeNull();
 });

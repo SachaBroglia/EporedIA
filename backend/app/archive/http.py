@@ -17,6 +17,7 @@ from backend.app.archive.catalog import (
     authorize_archive_read,
     list_documents,
 )
+from backend.app.archive.download import download_document
 from backend.app.archive.ingress import (
     MAX_ENVELOPE_BYTES,
     UploadInputError,
@@ -197,3 +198,34 @@ async def archive_list(
     except UploadInputError as exc:
         return JSONResponse({"error": "Archive input refused."}, status_code=exc.status)
     return JSONResponse(result)
+
+
+async def archive_download(
+    request: Request, engine: Engine, store: ArchiveStore, token: str, context: UUID
+) -> Response:
+    """Bodyless POST, exact version, no partial or inline content."""
+    try:
+        lengths = request.headers.getlist("content-length")
+        if (lengths and lengths != ["0"]) or any(
+            key in request.headers
+            for key in ("transfer-encoding", "content-encoding", "range", "if-range")
+        ):
+            raise UploadInputError(400)
+        site = _optional_uuid(request, "x-eporedia-site")
+        document = _optional_uuid(request, "x-eporedia-document", required=True)
+        version = _optional_uuid(request, "x-eporedia-version", required=True)
+        decision, data = await run_in_threadpool(
+            download_document, engine, store, token, context, site, document, version
+        )
+    except UploadInputError as exc:
+        return JSONResponse({"error": "Archive input refused."}, status_code=exc.status)
+    return Response(
+        content=data,
+        media_type="application/octet-stream",
+        headers={
+            "Content-Disposition": f'attachment; filename="{decision.filename}"',
+            "X-Eporedia-Company": str(decision.company),
+            "X-Eporedia-Document": str(decision.document),
+            "X-Eporedia-Version": str(decision.version),
+        },
+    )

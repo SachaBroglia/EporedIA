@@ -333,3 +333,39 @@ the first catalog page. The site-scoped API remains available, but this
 initial browser view does not yet expose site selection or site names.
 No download, file preview, historical version access, scanning or
 production readiness is implied. Continue to use synthetic documents.
+
+## Phase 6.41E — Verified original download
+
+The protected, bodyless POST `/archive/download` requires the existing
+session, exact HTTPS origin and selected company context, together with
+canonical document and version UUID headers. No URL, filename or storage
+path is supplied by the caller. A site-qualified request must match an
+authorized site and the document's own site. Migration 0011 introduces
+`archive.download`, ungranted by default. Both `archive.read` and
+`archive.download` must match the requested scope. Upload rights are
+not required. Catalog-only users cannot download originals.
+
+The backend resolves a ready version under tenant isolation, retrieves
+the encrypted object outside the database transaction, verifies its
+complete length and digest and reevaluates the exact authorization and
+metadata decision before sending any bytes. Missing, mismatched, corrupt
+or unauthorized objects produce generic errors without attachment data.
+The listener sends only an octet-stream attachment, a fixed UUID-based
+filename and opaque company/document/version IDs. Range requests are not
+supported. There is no public file URL or inline preview.
+
+The Next.js proxy validates the private response and buffers at most
+10 MiB before release; it shares the archive admission limit. The Italian
+and English catalog exposes the action only with both grants. It requires
+an explicit download click and checks the returned company, version and
+length against the selected row. Pending
+downloads are cancelled when the row/workspace is replaced. The browser
+uses a temporary object URL, revokes it shortly after the click, and keeps
+a safe original filename when possible. Downloads are not saved to local
+storage, although a user may keep the downloaded file on their device.
+
+This is not a guarantee of production security: malware scanning,
+persistent audit logging, backup/restore, retention and legal preservation
+remain separate work. The UI currently accesses the latest ready version;
+a dedicated historical version browser is still pending. Use only
+synthetic data until the deployment controls are validated.

@@ -4226,3 +4226,211 @@ def test_catalog_discards_results_if_grant_changes_during_query(
     assert calls == 3
     assert response.status_code == 403
     assert set(response.json()) == {"error"}
+
+
+@pytest.fixture
+def download_lab(upload_lab):
+    lab = upload_lab
+    upload_access(lab)
+    lab.receipt = run_upload(
+        lab, metadata=replace(lab.metadata, site_id=lab.env.ids.ivrea)
+    )
+    # Read-only users must be able to retrieve an existing original.
+    with lab.env.owner.begin() as conn:
+        conn.execute(
+            sa.delete(RolePermission).where(
+                RolePermission.role_id == lab.env.ids.reader,
+                RolePermission.permission_code == "archive.upload",
+            )
+        )
+    business_grant(lab.env, "archive.download")
+    lab.context = choose(lab.env, lab.token)
+    lab.observed = ObservedStore(lab)
+    origin = "https://app.demo.invalid"
+    with TestClient(
+        protect_business_api(
+            FastAPI(), lab.env.runtime, origin, archive_store=lab.observed
+        ),
+        base_url=origin,
+    ) as client:
+        client.headers.update(
+            {"Origin": origin, "Cookie": f"{SESSION_COOKIE}={lab.token}"}
+        )
+        lab.client = client
+        yield lab
+
+
+def post_download(lab, **headers):
+    return lab.client.post(
+        "/archive/download",
+        headers={
+            "X-Eporedia-Context": str(lab.context),
+            "X-Eporedia-Document": str(lab.receipt.document_id),
+            "X-Eporedia-Version": str(lab.receipt.version_id),
+            **headers,
+        },
+    )
+
+
+def test_download_read_only_returns_exact_verified_attachment(download_lab):
+    lab = download_lab
+    response = post_download(lab)
+    assert response.status_code == 200 and response.content == lab.content
+    assert response.headers["content-type"] == "application/octet-stream"
+    assert response.headers["content-disposition"] == (
+        f'attachment; filename="document-{lab.receipt.version_id}.pdf"'
+    )
+    assert response.headers["content-length"] == str(len(lab.content))
+    assert response.headers["x-eporedia-company"] == str(lab.env.ids.a)
+    assert response.headers["x-eporedia-document"] == str(lab.receipt.document_id)
+    assert response.headers["x-eporedia-version"] == str(lab.receipt.version_id)
+    assert response.headers["cache-control"] == "no-store"
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert lab.observed.reads == 1 and lab.observed.puts == 0
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "document",
+        "version",
+        "foreign",
+        "stale",
+        "revoked",
+        "site",
+        "range",
+        "body",
+        "company",
+    ],
+)
+def test_download_denials_never_read_storage(download_lab, case):
+    lab = download_lab
+    headers = {}
+    status = 403
+    if case == "document":
+        headers["X-Eporedia-Document"] = str(uuid4())
+    elif case == "version":
+        headers["X-Eporedia-Version"] = str(uuid4())
+    elif case == "foreign":
+        business_grant(
+            lab.env, "archive.read", "archive.download", role=lab.env.ids.reviewer
+        )
+        lab.context = choose(lab.env, lab.token, lab.env.ids.b)
+    elif case == "stale":
+        headers["X-Eporedia-Context"] = str(uuid4())
+    elif case == "revoked":
+        assert revoke_session(lab.env.runtime, lab.token)
+        status = 401
+    elif case == "site":
+        headers["X-Eporedia-Site"] = str(lab.env.ids.turin)
+    elif case == "range":
+        headers["Range"] = "bytes=0-8"
+        status = 400
+    elif case == "body":
+        headers["Content-Length"] = "100"
+        status = 400
+    else:
+        headers["X-Eporedia-Company"] = str(lab.env.ids.a)
+    response = post_download(lab, **headers)
+    assert response.status_code == status
+    assert set(response.json()) == {"error"}
+    assert "content-disposition" not in response.headers
+    assert lab.observed.reads == 0
+
+
+def test_download_site_grant_cannot_expand_scope(download_lab):
+    lab = download_lab
+    with lab.env.owner.begin() as conn:
+        conn.execute(
+            sa.delete(RolePermission).where(
+                RolePermission.role_id == lab.env.ids.reader,
+                RolePermission.permission_code.in_(
+                    ("archive.read", "archive.download")
+                ),
+            )
+        )
+    business_grant(lab.env, "archive.read", "archive.download", role=lab.env.ids.mover)
+    lab.context = choose(lab.env, lab.token)
+    assert post_download(lab).status_code == 403
+    assert (
+        post_download(lab, **{"X-Eporedia-Site": str(lab.env.ids.turin)}).status_code
+        == 403
+    )
+    assert lab.observed.reads == 0
+    response = post_download(lab, **{"X-Eporedia-Site": str(lab.env.ids.ivrea)})
+    assert response.status_code == 200 and response.content == lab.content
+
+
+@pytest.mark.parametrize("state", ["pending", "failed"])
+def test_download_refuses_unconfirmed_version(download_lab, state):
+    lab = download_lab
+    with lab.env.owner.begin() as conn:
+        conn.execute(
+            sa.update(ArchiveVersion)
+            .where(ArchiveVersion.id == lab.receipt.version_id)
+            .values(storage_state=state)
+        )
+    assert post_download(lab).status_code == 403
+    assert lab.observed.reads == 0
+
+
+def test_download_refuses_corrupt_ciphertext(download_lab):
+    lab = download_lab
+    path = lab.root / lab.env.ids.a.hex / (lab.receipt.version_id.hex + ".enc")
+    data = path.read_bytes()
+    path.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
+    response = post_download(lab)
+    assert response.status_code == 503
+    assert set(response.json()) == {"error"}
+    assert "content-disposition" not in response.headers
+
+
+@pytest.mark.parametrize("change", ["logout", "switch", "grant", "bytes"])
+def test_download_discards_data_after_io_if_decision_or_content_changes(
+    download_lab, monkeypatch, change
+):
+    lab = download_lab
+    original = lab.observed.read
+
+    def read(ref, info):
+        data = original(ref, info)
+        if change == "logout":
+            assert revoke_session(lab.env.runtime, lab.token)
+        elif change == "switch":
+            choose(lab.env, lab.token, lab.env.ids.b)
+        elif change == "grant":
+            with lab.env.owner.begin() as conn:
+                conn.execute(
+                    sa.delete(RolePermission).where(
+                        RolePermission.role_id == lab.env.ids.reader,
+                        RolePermission.permission_code == "archive.download",
+                    )
+                )
+        else:
+            return bytes([data[0] ^ 1]) + data[1:]
+        return data
+
+    monkeypatch.setattr(lab.observed, "read", read)
+    response = post_download(lab)
+    assert (
+        response.status_code
+        == {"logout": 401, "switch": 403, "grant": 403, "bytes": 503}[change]
+    )
+    assert set(response.json()) == {"error"}
+    assert "content-disposition" not in response.headers
+    assert lab.observed.reads == 1
+
+
+@pytest.mark.parametrize("removed", ["archive.read", "archive.download"])
+def test_download_requires_both_explicit_grants(download_lab, removed):
+    lab = download_lab
+    with lab.env.owner.begin() as conn:
+        conn.execute(
+            sa.delete(RolePermission).where(
+                RolePermission.role_id == lab.env.ids.reader,
+                RolePermission.permission_code == removed,
+            )
+        )
+    lab.context = choose(lab.env, lab.token)
+    assert post_download(lab).status_code == 403
+    assert lab.observed.reads == 0

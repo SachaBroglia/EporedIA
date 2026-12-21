@@ -13,6 +13,7 @@ from starlette.concurrency import run_in_threadpool
 from backend.app.archive.config import load_archive_store
 from backend.app.archive.http import (
     archive_check,
+    archive_download,
     archive_list,
     archive_read_check,
     archive_upload,
@@ -101,6 +102,7 @@ def protect_business_api(
             "/archive/check",
             "/archive/read-check",
             "/archive/list",
+            "/archive/download",
         ):
             return _error(404)
         if path.startswith("/archive/") and archive_store is None:
@@ -141,6 +143,11 @@ def protect_business_api(
         if path == "/archive/list":
             with admission.reserve(AuthOperation.BUSINESS):
                 return await archive_list(request, engine, token, context)
+        if path == "/archive/download":
+            with admission.reserve(AuthOperation.BUSINESS):
+                return await archive_download(
+                    request, engine, archive_store, token, context
+                )
         if path == "/archive/check":
             with admission.reserve(AuthOperation.SESSION):
                 return await archive_check(request, engine, token, context)

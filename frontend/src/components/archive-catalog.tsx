@@ -6,6 +6,7 @@ import { CONTEXT_HEADER } from "../lib/business-contract";
 import {
   CATALOG_PAGE_SIZE, parseCatalogPage, type CatalogCursor, type CatalogPage,
 } from "../lib/archive-catalog-contract";
+import ArchiveDownload from "./archive-download";
 import { catalogLabels } from "./archive-catalog-labels";
 import { useBusinessAccess } from "./business-context";
 
@@ -147,11 +148,11 @@ export default function ArchiveCatalog({ locale }: { locale: Locale }) {
         : <div className="overflow-x-auto rounded-lg border border-slate-200">
           <table aria-label={t.catalog} className="w-full min-w-[640px] text-left text-sm">
             <thead className="bg-slate-50 text-slate-600">
-              <tr>{[t.title, t.category, t.date, t.scope, t.version, t.size].map((heading) =>
+              <tr>{[t.title, t.category, t.date, t.scope, t.version, t.size, ...(access.canDownloadArchive ? [t.actions] : [])].map((heading) =>
                 <th scope="col" key={heading} className="px-3 py-3 font-medium">{heading}</th>)}</tr>
             </thead>
             <tbody className="divide-y divide-slate-200">
-              {page.documents.map((row) => <tr key={row.document_id}>
+              {page.documents.map((row) => <tr key={access.context + ":" + row.version_id}>
                 <td className="max-w-72 px-3 py-3">
                   <div className="break-all font-medium text-slate-900">{row.title}</div>
                   <div className="break-all text-xs text-slate-500">{row.original_filename}</div>
@@ -164,6 +165,7 @@ export default function ArchiveCatalog({ locale }: { locale: Locale }) {
                 <td className="px-3 py-3 text-slate-700">{row.site_id ? t.site : t.company}</td>
                 <td className="px-3 py-3 text-slate-700">{row.version_number}</td>
                 <td className="whitespace-nowrap px-3 py-3 text-slate-700">{localizedSize(row.byte_size, locale)}</td>
+                {access.canDownloadArchive && <td className="px-3 py-3"><ArchiveDownload locale={locale} row={row} /></td>}
               </tr>)}
             </tbody>
           </table>
