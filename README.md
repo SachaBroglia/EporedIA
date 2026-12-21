@@ -642,7 +642,8 @@ python -m pytest -v
 | Encrypted archive storage | 44 |
 | Archive configuration | 10 |
 | Encrypted backup and recovery | 24 |
-| Total | 535 |
+| Persistent backup management | 29 |
+| Total | 564 |
 
 Tests cover:
 
@@ -1022,6 +1023,7 @@ German and Portuguese.
 - [x] Multilingual archive upload interface and authenticated browser proxy
 - [x] Read-only archive catalog with scoped access, search, filters and pagination
 - [x] Encrypted database and archive backup with isolated recovery validation
+- [x] Persistent encrypted development backups with independent restore verification
 - [x] Disposable Keycloak integration environment
 - [x] Full-stack authentication validation with HTTPS, PostgreSQL and Chromium
 - [x] Session-bound company selection and protected business API listener

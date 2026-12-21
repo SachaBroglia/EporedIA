@@ -98,26 +98,35 @@ def _dump(pg, connection, snapshot, passfile):
 
 
 def create_backup(
-    db, root: Path, keyring: Path, key_file: Path, destination: Path, *, passfile=None
+    db,
+    root: Path | None,
+    keyring: Path | None,
+    key_file: Path,
+    destination: Path,
+    *,
+    passfile=None,
 ):
     """Caller supplies a fresh, idle psycopg connection as the DB owner."""
     pg = binaries()
-    private_dir(root)
     private_dir(destination)
-    if root.is_relative_to(destination) or destination.is_relative_to(root):
-        raise BackupError("Separate backup and archive directories are required.")
-    for path in (keyring, key_file):
-        if (
+    if (root is None) != (keyring is None):
+        raise BackupError("Incomplete archive configuration.")
+    folders = [destination]
+    if root is not None:
+        private_dir(root)
+        if root.is_relative_to(destination) or destination.is_relative_to(root):
+            raise BackupError("Separate backup and archive directories are required.")
+        folders.append(root)
+    for path in (key_file, keyring):
+        if path is not None and (
             not path.is_absolute()
             or path.resolve(strict=True) != path
-            or any(path.is_relative_to(folder) for folder in (root, destination))
+            or any(path.is_relative_to(folder) for folder in folders)
         ):
-            raise BackupError(
-                "Keep both key files outside archive and backup directories."
-            )
-    if key_file.samefile(keyring):
+            raise BackupError("Keep keys outside archive and backup directories.")
+    if keyring is not None and key_file.samefile(keyring):
         raise BackupError("Use a separate backup key.")
-    source = store_at(root, keyring)
+    source = store_at(root, keyring) if root is not None else None
     if db.info.transaction_status != psycopg.pq.TransactionStatus.IDLE:
         raise BackupError("Expected an idle owner connection.")
     with db.transaction():
@@ -128,18 +137,23 @@ def create_backup(
             raise BackupError("PostgreSQL 16 required.")
         snapshot = db.execute("SELECT pg_export_snapshot()").fetchone()[0]
         versions = catalog(db)
+        if source is None and versions:
+            raise BackupError(
+                "Archivio presente. Configura directory e chiavi prima della copia."
+            )
         require_space(
             destination, MAX_DUMP + sum(c.byte_size + 8192 for _, c in versions)
         )
         dump = _dump(pg, db, snapshot, passfile)
     with staging(destination) as (work, final):
-        seal_database(work, key_file, dump)
-        if open_database(work, key_file) != dump:
+        seal_database(work, key_file, dump, backup_id=final.name)
+        if open_database(work, key_file, backup_id=final.name) != dump:
             raise BackupError("Database verification failed.")
         del dump
         replica = work / "objects"
         copy_versions(source, versions, replica)
-        verify_versions(store_at(replica, keyring), versions)
+        if keyring is not None:
+            verify_versions(store_at(replica, keyring), versions)
     return final
 
 

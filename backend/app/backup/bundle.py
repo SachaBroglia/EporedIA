@@ -80,29 +80,35 @@ def _key(path: Path):
     return key
 
 
-def seal_database(folder: Path, key_file: Path, dump: bytes):
+def seal_database(folder: Path, key_file: Path, dump: bytes, *, backup_id: str = ""):
     if not dump.startswith(b"PGDMP") or len(dump) > MAX_DUMP:
         raise BackupError("Expected a bounded custom PostgreSQL dump.")
     nonce = os.urandom(12)
-    encrypted = AESGCM(_key(key_file)).encrypt(nonce, dump, FORMAT)
+    encrypted = AESGCM(_key(key_file)).encrypt(
+        nonce, dump, FORMAT + backup_id.encode("ascii")
+    )
     write_private(folder / DATABASE, nonce + encrypted)
 
 
-def open_database(folder: Path, key_file: Path) -> bytes:
+def open_database(folder: Path, key_file: Path, *, backup_id: str = "") -> bytes:
     private_dir(folder)
     packet = private_bytes(folder / DATABASE, MAX_DUMP + 28)
     if len(packet) < 33:
         raise BackupError("Incomplete backup.")
-    data = AESGCM(_key(key_file)).decrypt(packet[:12], packet[12:], FORMAT)
+    data = AESGCM(_key(key_file)).decrypt(
+        packet[:12], packet[12:], FORMAT + backup_id.encode("ascii")
+    )
     if not data.startswith(b"PGDMP"):
         raise BackupError("Invalid dump format.")
     return data
 
 
-def copy_versions(store: LocalArchiveStore, versions, target: Path):
+def copy_versions(store: LocalArchiveStore | None, versions, target: Path):
     target.mkdir(mode=0o700)
     companies = set()
     for ref, content in versions:
+        if store is None:
+            raise BackupError("Archive storage is required.")
         company = target / ref.company_id.hex
         if company not in companies:
             company.mkdir(mode=0o700)

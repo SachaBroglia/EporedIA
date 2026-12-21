@@ -55,3 +55,56 @@ A valid old bundle can still be stale. Track trusted backup dates separately.
 Restore only trusted exports into isolated infrastructure, since PostgreSQL
 dumps can contain executable SQL. Review permissions and identity changes
 since the backup before allowing users to reconnect.
+
+## Retained development copies (6.42B)
+
+The separate `scripts.backup_dev` command keeps encrypted copies after exit.
+Use only synthetic data and trusted local PostgreSQL tools. Run as the same
+non-root user as the development setup, from the project root. The lab above
+still runs independently and leaves no copy.
+
+```bash
+source .venv/bin/activate
+bash scripts/dev_database.sh &&
+python -m scripts.backup_dev init &&
+backup_id=$(python -m scripts.backup_dev create) &&
+python -m scripts.backup_dev verify "$backup_id" &&
+python -m scripts.backup_dev list
+```
+
+- `init` provisions an independent random database encryption key once at
+  `~/.config/eporedia/recovery/database.key`. A second invocation preserves
+  it. If copies exist and the key is missing, recover the original key.
+  Never print it, commit it or put it in a backup folder.
+- `create` connects only to the local development database `eporedia_dev`
+  at 127.0.0.1 port 55435 using the development owner credential. The source
+  transaction is read-only. The command prints just the new backup ID.
+  The setup script above separately runs migrations and database checks.
+- With existing archive versions, export both `EPOREDIA_ARCHIVE_ROOT` and
+  `EPOREDIA_ARCHIVE_KEY_FILE` as described in [archive storage](archive-storage.md).
+  With neither variable present, the same database snapshot must contain
+  zero versions. Partial configuration always blocks creation. Only versions
+  in the catalog are included. Unreferenced files are outside this scope.
+- `list` shows local directory modification times in UTC and candidate IDs.
+  It does not authenticate dates, verify contents or choose the latest copy.
+  Copy the full ID into `python -m scripts.backup_dev verify BACKUP_ID`.
+- `verify` works with the source server stopped. It authenticates the dump
+  against its exact folder name, runs a temporary restore, checks restricted
+  database access and compares the object inventory with the restored catalog.
+  With documents, supply the archive key file including historical keys.
+  No original archive directory is needed. The command recovers all versions
+  into temporary storage and verifies their bytes before cleanup. A zero
+  count means the verified snapshot contained no document versions.
+
+Each backup has a distinct directory under `~/.local/share/eporedia/backups`.
+Keep the folder name unchanged. Use private folders on a trusted filesystem
+outside Git, with no symlink components. The command never deletes old copies.
+Monitor space for retained copies and the temporary database and files used
+during verification. An interrupted or failed verification does not establish
+recoverability. Keep previously verified copies and investigate the cause.
+
+These manual copies share a host with their keys. Losing the Codespace or
+its home directory can lose both. This step provides no automatic scheduling,
+independent storage, recovery key escrow, immutability guarantee, live rollback
+or automatic retention. Before use beyond development, test recovery from
+separate protected media with independently stored recovery keys.

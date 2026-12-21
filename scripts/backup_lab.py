@@ -258,6 +258,52 @@ def check_access(work, user_id, token, expected):
             )
 
 
+def restore_database(work, pg, dump):
+    """Rebuild the authenticated dump only inside the new temporary cluster."""
+    # Template0 already supplies public. Retain the ACLs, data and policies
+    # without issuing any DROP or requiring an existing database to be cleaned.
+
+    toc = subprocess.check_output(
+        [pg / "pg_restore", "--list"],
+        input=dump,
+        timeout=30,
+        env={"LC_ALL": "C"},
+        stderr=subprocess.DEVNULL,
+    )
+    selection = work / "restore.list"
+    write_private(
+        selection,
+        b"".join(
+            line
+            for line in toc.splitlines(keepends=True)
+            if not re.match(rb"^\d+;\s+\d+\s+\d+\s+SCHEMA - public\s", line)
+        ),
+    )
+    run(
+        pg / "pg_restore",
+        "--no-owner",
+        "--single-transaction",
+        "--exit-on-error",
+        "--no-password",
+        "--use-list",
+        selection,
+        "-h",
+        HOST,
+        "-p",
+        str(port(work)),
+        "-U",
+        OWNER,
+        "--dbname",
+        TARGET,
+        data=dump,
+        passfile=work / "pgpass",
+    )
+    with connect(work, TARGET) as db:
+        check(db.execute("SELECT count(*) FROM auth_sessions").fetchone() == (0,))
+        check(db.execute("SELECT count(*) FROM auth_login_attempts").fetchone() == (0,))
+        return catalog(db)
+
+
 def rehearse(work, pg):
     source = work / "originals"
     destination = work / "copies"
@@ -302,48 +348,10 @@ def rehearse(work, pg):
         else:
             raise BackupError("Versione incompleta accettata.")
     print("OK — copia cifrata verificata e catalogo incompleto rifiutato.")
-    # Template0 already supplies public. Retain the ACLs, data and policies
-    # without issuing any DROP or requiring an existing database to be cleaned.
-    dump = open_database(backup, work / "recovery.key")
-    toc = subprocess.check_output(
-        [pg / "pg_restore", "--list"],
-        input=dump,
-        timeout=30,
-        env={"LC_ALL": "C"},
-        stderr=subprocess.DEVNULL,
-    )
-    selection = work / "restore.list"
-    write_private(
-        selection,
-        b"".join(
-            line
-            for line in toc.splitlines(keepends=True)
-            if not re.match(rb"^\d+;\s+\d+\s+\d+\s+SCHEMA - public\s", line)
-        ),
-    )
-    run(
-        pg / "pg_restore",
-        "--no-owner",
-        "--single-transaction",
-        "--exit-on-error",
-        "--no-password",
-        "--use-list",
-        selection,
-        "-h",
-        HOST,
-        "-p",
-        str(port(work)),
-        "-U",
-        OWNER,
-        "--dbname",
-        TARGET,
-        data=dump,
-        passfile=work / "pgpass",
-    )
+    dump = open_database(backup, work / "recovery.key", backup_id=backup.name)
+    versions = restore_database(work, pg, dump)
     with connect(work, TARGET) as db:
-        check(db.execute(auth_counts).fetchone() == (0, 0))
         check(db.execute("SELECT count(*) FROM archive_documents").fetchone() == (2,))
-        versions = catalog(db)
         check({ref for ref, _ in versions} == set(expected))
     restored = work / "restored"
     recovery = work / "recovery.json"
