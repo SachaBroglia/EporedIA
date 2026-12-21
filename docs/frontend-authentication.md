@@ -100,3 +100,27 @@ The full protected browser flow still requires validation against the
 disposable provider and PostgreSQL. Document storage is still temporary.
 Persistent access controls, public ingress hardening and production
 deployment remain separate work.
+
+## Phase 6.40 — Shared company navigation
+
+The company selector is shared by the dashboard and active business modules.
+The selected company's current company-wide permission codes accompany the
+session's context snapshot. Unselected companies never include grants.
+The restricted runtime retrieves the codes under tenant isolation, using
+the same access revision as the selected context. Site-only grants do not
+count as company-wide grants.
+
+The sidebar, dashboard cards and direct module pages use the same snapshot.
+The assistant needs `assistant.generate`; the current temporary document
+workspace needs `documents.upload`, `documents.read` and `documents.ask`.
+A read-only document archive is a separate future module. Account remains
+accessible independently of company selection. A switch, invalidated
+context or logout removes the previous private workspace and navigation.
+The explicit synthetic demo retains the existing mock interfaces.
+
+Menu visibility is not an authorization boundary. Protected backend
+operations continue to verify the live session, revision and complete
+permission set before processing and returning results. Changes elsewhere
+are rechecked on visibility changes, on explicit refresh and on subsequent
+protected requests. This does not implement persistent document storage or
+production deployment.

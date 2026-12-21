@@ -12,7 +12,7 @@ const { folder, pins, passwords } = JSON.parse(readFileSync(0, "utf8"));
 const origin = "https://localhost:3443";
 const provider = "https://127.0.0.1:18443";
 const routes = new Set([
-  "/it/account", "/en/account", "/api/auth/login", "/api/auth/callback",
+  "/it", "/en", "/it/account", "/en/account", "/api/auth/login", "/api/auth/callback",
   "/api/auth/session", "/api/auth/logout", "/favicon.ico",
   "/it/assistant", "/en/assistant", "/it/documents", "/en/documents",
   "/api/business/companies", "/api/business/select", "/api/generate", "/api/rag/ask",
@@ -85,6 +85,8 @@ async function workspace(page, locale, account) {
   const options = await choices(page);
   assert.equal(options.length, 2);
   assert.equal(options.some((item) => item.selected), false);
+  assert.ok(options.every((item) => item.permissions.length === 0));
+  assert.equal(await page.locator(`#app-navigation a[href="/${locale}/assistant"]`).count(), 0);
   assert.equal(await input.count(), 0);
   assert.equal(await askStatus(page, options[0].context), 403);
   await picker.selectOption({ label: "Alfa Demo" });
@@ -92,6 +94,9 @@ async function workspace(page, locale, account) {
   await input.waitFor();
   const current = (await choices(page)).find((item) => item.selected);
   assert.equal(current.name, "Alfa Demo");
+  assert.ok(current.permissions.includes("assistant.generate"));
+  await page.locator(`#app-navigation a[href="/${locale}/assistant"]`).waitFor();
+  await page.locator(`#app-navigation a[href="/${locale}/documents"]`).waitFor();
   await input.fill("Synthetic question");
   await page.locator("form button[type=submit]").click();
   await page.getByText(synthetic, { exact: true }).waitFor();
@@ -99,19 +104,30 @@ async function workspace(page, locale, account) {
   await picker.selectOption({ label: "Beta Demo" });
   await confirm.click();
   await page.getByText((locale === "it" ? "Azienda attiva: " : "Active company: ") + "Beta Demo", { exact: true }).waitFor();
-  await input.waitFor();
+  await input.waitFor({ state: "detached" });
+  await page.getByText(locale === "it" ?
+    "Non hai i permessi necessari per questo modulo." :
+    "You do not have the required permissions for this module.", { exact: true }).waitFor();
+  assert.equal(await page.locator(`#app-navigation a[href="/${locale}/assistant"]`).count(), 0);
+  assert.equal(await page.locator(`#app-navigation a[href="/${locale}/documents"]`).count(), 0);
   const switched = (await choices(page)).find((item) => item.selected);
   assert.equal(switched.name, "Beta Demo");
+  assert.deepEqual(switched.permissions, []);
   assert.notEqual(switched.context, current.context);
   assert.equal(await page.getByText(synthetic, { exact: true }).count(), 0);
   assert.equal(await askStatus(page, current.context), 403);
   assert.equal(await askStatus(page, switched.context), 403);
   assert.equal(await documentStatus(page, switched.context), 403);
-  mark(locale + " — cambio azienda e richieste vietate verificati");
+  await page.goto(origin + "/" + locale);
+  await picker.waitFor();
+  assert.equal(await page.locator(`a[href="/${locale}/assistant"]`).count(), 0);
+  assert.equal(await page.locator(`a[href="/${locale}/documents"]`).count(), 0);
+  mark(locale + " — cambio azienda, menu e richieste vietate verificati");
   await picker.selectOption({ label: "Alfa Demo" });
   await confirm.click();
   await page.getByText((locale === "it" ? "Azienda attiva: " : "Active company: ") + "Alfa Demo", { exact: true }).waitFor();
-  await input.waitFor();
+  await page.locator(`main a[href="/${locale}/assistant"]`).waitFor();
+  await page.locator(`main a[href="/${locale}/documents"]`).waitFor();
   const restored = (await choices(page)).find((item) => item.selected);
   assert.notEqual(restored.context, current.context);
   assert.equal(await askStatus(page, current.context), 403);

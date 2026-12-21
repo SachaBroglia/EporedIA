@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
 import { demoEnabled, prepareBusiness, proxyCompanies } from "./business-proxy";
-import { parseCompanies, parseContext } from "./business-contract";
+import { allowedModule, parseCompanies, parseContext } from "./business-contract";
 
 const origin = "https://app.example.invalid";
 const context = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
@@ -10,7 +10,7 @@ const id = "cccccccc-cccc-cccc-cccc-cccccccccccc";
 const env = { EPOREDIA_AUTH_PUBLIC_ORIGIN: origin, EPOREDIA_BUSINESS_SERVICE_URL: "http://127.0.0.1:8002" };
 const cookie = "__Host-eporedia-session=" + "a".repeat(43);
 const valid = { Origin: origin, Cookie: cookie, "X-Eporedia-Context": context };
-const choices = [{ id, context, name: "Synthetic company", selected: true }];
+const choices = [{ id, context, name: "Synthetic company", selected: true, permissions: ["assistant.generate"] }];
 
 function request(headers: Record<string, string> = valid) {
   return new Request(origin + "/api/generate", { method: "POST", headers });
@@ -124,10 +124,28 @@ test("company parsing rejects ambiguous membership snapshots", () => {
   assert.equal(parseCompanies({ companies: [{ ...choices[0], context: "invalid" }] }), null);
   assert.equal(parseCompanies({ companies: [...choices, ...choices] }), null);
   assert.equal(parseCompanies({ companies: [...choices, { ...choices[0], id: next }] }), null);
-  assert.equal(parseCompanies({ companies: [...choices, { ...choices[0], id: next, selected: false, context: next }] }), null);
+  assert.equal(parseCompanies({ companies: [...choices, { ...choices[0], id: next, selected: false, permissions: [], context: next }] }), null);
   assert.equal(parseContext({ context: [] }), null);
 });
 test("company proxy refuses unexpected routes and forged selection", async () => {
   assert.equal((await proxyCompanies(request(), "generate", env, never)).status, 404);
   assert.equal((await proxyCompanies(request(), "select", env, never)).status, 403);
+});
+
+
+test("permission snapshots reject invalid, duplicate or unselected grants", () => {
+  for (const permissions of [undefined, null, ["INVALID"], [123], ["assistant.generate", "assistant.generate"]]) {
+    assert.equal(parseCompanies({ companies: [{ ...choices[0], permissions }] }), null);
+  }
+  assert.equal(parseCompanies({ companies: [{ ...choices[0], selected: false }] }), null);
+  assert.deepEqual(parseCompanies({ companies: [{ ...choices[0], selected: false, permissions: [] }] }),
+    [{ ...choices[0], selected: false, permissions: [] }]);
+});
+
+test("module visibility requires the complete company-wide permission set", () => {
+  assert.equal(allowedModule(["assistant.generate"], "assistant"), true);
+  assert.equal(allowedModule(["documents.read"], "assistant"), false);
+  assert.equal(allowedModule(["documents.read"], "documents"), false);
+  assert.equal(allowedModule(["documents.read", "documents.upload"], "documents"), false);
+  assert.equal(allowedModule(["documents.read", "documents.upload", "documents.ask"], "documents"), true);
 });

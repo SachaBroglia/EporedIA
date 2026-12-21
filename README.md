@@ -688,9 +688,9 @@ and jsdom to validate user interface behavior.
 | AI assistant resilience | 12 |
 | Account panel | 10 |
 | Authentication proxy | 25 |
-| Business proxy | 12 |
-| Company workspace | 10 |
-| Total | 129 |
+| Business proxy | 14 |
+| Company workspace | 20 |
+| Total | 141 |
 
 Run the frontend tests from the repository root.
 
@@ -1009,6 +1009,7 @@ German and Portuguese.
 - [x] Isolated authentication endpoints, secure cookies and CSRF protection
 - [x] Bounded authentication rate limiting and automatic expired-session cleanup
 - [x] Multilingual account interface and frontend authentication proxy
+- [x] Shared company selector and permission-aware dashboard and navigation
 - [x] Disposable Keycloak integration environment
 - [x] Full-stack authentication validation with HTTPS, PostgreSQL and Chromium
 - [x] Session-bound company selection and protected business API listener

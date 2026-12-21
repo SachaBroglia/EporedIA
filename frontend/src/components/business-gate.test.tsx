@@ -1,9 +1,10 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import BusinessGate, { businessLabels } from "./business-gate";
-import { useBusinessAccess } from "./business-context";
+import BusinessGate, { BusinessProvider, CompanySelector, businessLabels, useModuleAccess } from "./business-gate";
+import OverviewModules from "./overview-modules";
+import { notifyBusinessChange, useBusinessAccess } from "./business-context";
 
 const route = vi.hoisted(() => ({ path: "/it/assistant" }));
 vi.mock("next/navigation", () => ({ usePathname: () => route.path }));
@@ -14,9 +15,9 @@ const a = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
 const b = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
 const old = "cccccccc-cccc-cccc-cccc-cccccccccccc";
 const updated = "dddddddd-dddd-dddd-dddd-dddddddddddd";
-const list = (active: string | null, context = old) => Response.json({
+const list = (active: string | null, context = old, grants = ["assistant.generate"]) => Response.json({
   companies: [a, b].map((id) => ({
-    id, name: id === a ? "Alfa" : "Beta", context, selected: id === active,
+    id, name: id === a ? "Alfa" : "Beta", context, selected: id === active, permissions: id === active ? grants : [],
   })),
 });
 
@@ -35,9 +36,24 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe.each(["it", "en"] as const)("Company workspace (%s)", (locale) => {
   const t = businessLabels[locale];
-  function mount(demo = false) {
-    route.path = `/${locale}/assistant`;
-    render(<BusinessGate locale={locale} demo={demo}><PrivateWorkspace /></BusinessGate>);
+  function tree(demo = false) {
+    return <BusinessProvider demo={demo}>
+      <CompanySelector locale={locale} />
+      <NavigationProbe />
+      <BusinessGate locale={locale}><PrivateWorkspace /></BusinessGate>
+    </BusinessProvider>;
+  }
+  function mount(demo = false, path = "assistant") {
+    route.path = `/${locale}/${path}`;
+    return render(tree(demo));
+  }
+
+  function NavigationProbe() {
+    const canAccess = useModuleAccess();
+    return <>
+      {canAccess("assistant") && <a href={`/${locale}/assistant`}>Assistant menu</a>}
+      {canAccess("documents") && <a href={`/${locale}/documents`}>Documents menu</a>}
+    </>;
   }
 
   it("does not render a workspace without a session", async () => {
@@ -83,6 +99,65 @@ describe.each(["it", "en"] as const)("Company workspace (%s)", (locale) => {
     fireEvent.click(await screen.findByRole("button", { name: "Refuse access" }));
     expect(screen.getByRole("status").textContent).toBe(t.forbidden);
     expect(screen.queryByRole("textbox")).toBeNull();
+  });
+
+  it("blocks direct document navigation when only read access is granted", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(list(a, old, ["documents.read"])));
+    mount(false, "documents");
+    await screen.findByText(t.moduleDenied);
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.queryByText("Documents menu")).toBeNull();
+    expect(screen.queryByText("Assistant menu")).toBeNull();
+  });
+
+  it("removes menus and private content when switching to an unprivileged company", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(list(a))
+      .mockResolvedValueOnce(Response.json({ context: updated }))
+      .mockResolvedValueOnce(list(b, updated, [])));
+    mount();
+    await screen.findByText("Assistant menu");
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: b } });
+    fireEvent.click(screen.getByRole("button", { name: t.select }));
+    await screen.findByText(t.moduleDenied);
+    expect(screen.queryByText("Assistant menu")).toBeNull();
+    expect(screen.queryByRole("textbox")).toBeNull();
+  });
+
+  it("shares the selected company across module navigation", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(list(a, old,
+      ["assistant.generate", "documents.upload", "documents.read", "documents.ask"]));
+    vi.stubGlobal("fetch", fetchMock);
+    const { rerender } = mount();
+    await screen.findByText("Documents menu");
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "private draft" } });
+    route.path = `/${locale}/documents`;
+    rerender(tree());
+    expect(screen.getByText(old)).toBeTruthy();
+    expect((screen.getByRole("textbox") as HTMLInputElement).value).toBe("");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("invalidates the shared context after same-tab logout", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(list(a))
+      .mockResolvedValue(new Response(null, { status: 401 })));
+    mount();
+    await screen.findByText("Assistant menu");
+    act(() => notifyBusinessChange());
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe(t.signIn));
+    expect(screen.queryByText("Assistant menu")).toBeNull();
+  });
+
+  it("filters dashboard cards with the same permissions", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(list(a)));
+    route.path = `/${locale}`;
+    render(<BusinessProvider demo={false}>
+      <OverviewModules open="Open" modules={[
+        { id: "assistant", title: "Assistant card", href: "/assistant", description: "" },
+        { id: "documents", title: "Documents card", href: "/documents", description: "" },
+      ]} />
+    </BusinessProvider>);
+    await screen.findByText("Assistant card");
+    expect(screen.queryByText("Documents card")).toBeNull();
   });
 
   it("keeps the existing synthetic workspace in explicit demo mode", () => {

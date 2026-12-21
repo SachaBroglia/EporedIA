@@ -3,7 +3,7 @@ import { notFound } from "next/navigation";
 import type { ReactNode } from "react";
 
 import AppShell from "@/components/app-shell";
-import BusinessGate from "@/components/business-gate";
+import BusinessGate, { BusinessProvider } from "@/components/business-gate";
 import { demoEnabled } from "@/lib/business-proxy";
 import { getDictionary, isLocale, locales } from "@/i18n";
 
@@ -45,9 +45,11 @@ export default async function LocaleLayout({
   return (
     <html lang={locale} translate="no" className="h-full antialiased">
       <body className="min-h-full">
-        <AppShell locale={locale}>
-          <BusinessGate locale={locale} demo={demoEnabled(process.env)}>{children}</BusinessGate>
-        </AppShell>
+        <BusinessProvider demo={demoEnabled(process.env)}>
+          <AppShell locale={locale}>
+            <BusinessGate locale={locale}>{children}</BusinessGate>
+          </AppShell>
+        </BusinessProvider>
       </body>
     </html>
   );

@@ -1,13 +1,13 @@
 "use client";
 
-import { Fragment, useEffect, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
 import {
   COMPANY_HEADER, CONTEXT_HEADER, parseCompanies, parseContext,
-  type CompanyChoice,
+  allowedModule, type BusinessModule, type CompanyChoice,
 } from "../lib/business-contract";
 
 import { BusinessAccess, notifyBusinessChange } from "./business-context";
@@ -19,6 +19,7 @@ const labels = {
     signIn: "Accedi dal tuo account", empty: "Nessuna azienda attiva associata al tuo profilo.",
     forbidden: "Accesso negato o permessi modificati. Verifica l’azienda e le autorizzazioni.",
     unavailable: "Servizio aziendale non disponibile. Riprova.",
+    moduleDenied: "Non hai i permessi necessari per questo modulo.",
     demo: "Ambiente di prova — usa esclusivamente dati fittizi.",
   },
   en: {
@@ -27,6 +28,7 @@ const labels = {
     signIn: "Sign in from your account", empty: "No active companies are associated with your profile.",
     forbidden: "Access denied or permissions changed. Check your company and permissions.",
     unavailable: "Company service unavailable. Please try again.",
+    moduleDenied: "You do not have the required permissions for this module.",
     demo: "Test environment — use synthetic data only.",
   },
 } as const;
@@ -37,8 +39,26 @@ type State =
   | { kind: "loading" | "signIn" | "forbidden" | "unavailable" | "empty" }
   | { kind: "ready"; choices: CompanyChoice[] };
 
-function Workspace({ locale, children }: { locale: Locale; children: ReactNode }) {
-  const t = labels[locale];
+type WorkspaceState = {
+  demo: boolean;
+  view: State;
+  choice: string;
+  active?: CompanyChoice;
+  setChoice: (choice: string) => void;
+  select: () => Promise<void>;
+  reload: () => void;
+  denied: (status: number) => void;
+};
+
+const WorkspaceContext = createContext<WorkspaceState | null>(null);
+
+export function useModuleAccess() {
+  const workspace = useContext(WorkspaceContext);
+  return (module: BusinessModule) =>
+    workspace?.demo === true || allowedModule(workspace?.active?.permissions ?? [], module);
+}
+
+function Workspace({ children }: { children: ReactNode }) {
   const [view, setView] = useState<State>({ kind: "loading" });
   const [attempt, setAttempt] = useState(0);
   const [choice, setChoice] = useState("");
@@ -109,6 +129,7 @@ function Workspace({ locale, children }: { locale: Locale; children: ReactNode }
         setAttempt((n) => n + 1);
       }
     }
+    window.addEventListener("eporedia-business-context", invalidate);
     document.addEventListener("visibilitychange", visible);
     window.addEventListener("pageshow", restored);
     function restored(event: PageTransitionEvent) {
@@ -116,6 +137,7 @@ function Workspace({ locale, children }: { locale: Locale; children: ReactNode }
     }
     return () => {
       channel?.close();
+      window.removeEventListener("eporedia-business-context", invalidate);
       document.removeEventListener("visibilitychange", visible);
       window.removeEventListener("pageshow", restored);
       selection.current?.abort();
@@ -143,7 +165,7 @@ function Workspace({ locale, children }: { locale: Locale; children: ReactNode }
       if (controller.signal.aborted) return;
       if (!context || context === target.context) { setView({ kind: "unavailable" }); return; }
       expected.current = context;
-      notifyBusinessChange();
+      notifyBusinessChange(false);
       reload();
     } catch {
       if (!controller.signal.aborted) setView({ kind: "unavailable" });
@@ -158,12 +180,33 @@ function Workspace({ locale, children }: { locale: Locale; children: ReactNode }
     generation.current += 1;
     expected.current = null;
     setView({ kind: status === 401 ? "signIn" : "forbidden" });
-    notifyBusinessChange();
+    notifyBusinessChange(false);
   }
 
+  return <WorkspaceContext.Provider value={{
+    demo: false, view, choice, active, setChoice, select, reload, denied,
+  }}>{children}</WorkspaceContext.Provider>;
+}
+
+export function BusinessProvider({ demo, children }: { demo: boolean; children: ReactNode }) {
+  if (!demo) return <Workspace>{children}</Workspace>;
+  return <WorkspaceContext.Provider value={{
+    demo: true, view: { kind: "empty" }, choice: "",
+    setChoice: () => {}, select: async () => {}, reload: () => {}, denied: () => {},
+  }}>{children}</WorkspaceContext.Provider>;
+}
+
+export function CompanySelector({ locale }: { locale: Locale }) {
+  const workspace = useContext(WorkspaceContext);
+  const path = usePathname();
+  const t = labels[locale];
+  if (path === `/${locale}/account` || !workspace) return null;
+  if (workspace.demo) return (
+    <p className="mb-4 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">{t.demo}</p>
+  );
+  const { view, active, choice, setChoice, select, reload } = workspace;
   return (
-    <div className="space-y-5">
-      <section className="rounded-xl border border-slate-200 bg-white p-4">
+      <section className="mb-5 rounded-xl border border-slate-200 bg-white p-4">
         {view.kind === "ready" ? (
           <div className="flex flex-wrap items-end gap-3">
             <label className="min-w-0 flex-1 text-sm font-medium text-slate-800">
@@ -185,22 +228,27 @@ function Workspace({ locale, children }: { locale: Locale; children: ReactNode }
           <Link href={`/${locale}/account`} className="font-medium text-teal-800 underline">{t.signIn}</Link>
         </div>
       </section>
-      {active && <BusinessAccess.Provider key={active.context} value={{ context: active.context, denied }}>
-        {children}
-      </BusinessAccess.Provider>}
-    </div>
   );
 }
 
-export default function BusinessGate({ locale, demo, children }: {
-  locale: Locale; demo: boolean; children: ReactNode;
+export default function BusinessGate({ locale, children }: {
+  locale: Locale; children: ReactNode;
 }) {
   const path = usePathname();
-  const business = path === `/${locale}/assistant` || path === `/${locale}/documents`;
-  if (!business) return <>{children}</>;
-  if (demo) return <Fragment>
-    <p className="mb-4 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">{labels[locale].demo}</p>
+  const workspace = useContext(WorkspaceContext);
+  const canAccess = useModuleAccess();
+  const activeModule = path === `/${locale}/assistant` ? "assistant" :
+    path === `/${locale}/documents` ? "documents" : null;
+  if (!activeModule || workspace?.demo) return <>{children}</>;
+  const active = workspace?.active;
+  if (!active || !workspace) return null;
+  if (!canAccess(activeModule)) return (
+    <p role="status" className="rounded-xl border border-slate-200 bg-white p-4 text-sm text-slate-700">
+      {labels[locale].moduleDenied}
+    </p>
+  );
+  return <BusinessAccess.Provider key={path + active.context}
+    value={{ context: active.context, denied: workspace.denied }}>
     {children}
-  </Fragment>;
-  return <Workspace key={path} locale={locale}>{children}</Workspace>;
+  </BusinessAccess.Provider>;
 }

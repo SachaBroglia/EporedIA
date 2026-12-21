@@ -2333,6 +2333,51 @@ def test_company_options_only_show_active_memberships(isolated_runtime):
     assert company_options(env.runtime, luca.token) == []
 
 
+def test_company_option_permissions_are_scoped(isolated_runtime):
+    env = isolated_runtime
+    business_grant(env, "assistant.generate", "documents.read")
+    business_grant(env, "documents.upload", role=env.ids.mover)
+    business_grant(env, "documents.ask", role=env.ids.unrelated)
+    token = login_as_marta(env)
+    assert all(not item["permissions"] for item in company_options(env.runtime, token))
+    choose(env, token)
+    a, b = company_options(env.runtime, token)
+    assert a["permissions"] == [
+        "assistant.generate",
+        "documents.read",
+        "inventory.read",
+    ]
+    assert b["permissions"] == []
+    choose(env, token, env.ids.b)
+    a, b = company_options(env.runtime, token)
+    assert a["permissions"] == []
+    assert b["permissions"] == ["reports.accounting.read"]
+
+
+def test_company_option_permissions_require_fresh_revision(isolated_runtime):
+    env = isolated_runtime
+    business_grant(env, "assistant.generate")
+    token = login_as_marta(env)
+    context = choose(env, token)
+    assert company_options(env.runtime, token)[0]["permissions"] == [
+        "assistant.generate",
+        "inventory.read",
+    ]
+    business_grant(env, "documents.read")
+    assert all(
+        not item["permissions"] and not item["selected"]
+        for item in company_options(env.runtime, token)
+    )
+    with pytest.raises(PermissionError):
+        authorize(env.runtime, token, context, "/generate")
+    choose(env, token)
+    assert company_options(env.runtime, token)[0]["permissions"] == [
+        "assistant.generate",
+        "documents.read",
+        "inventory.read",
+    ]
+
+
 def test_company_selection_requires_fresh_version_on_same_session(isolated_runtime):
     env = isolated_runtime
     token = login_as_marta(env)
@@ -2492,7 +2537,7 @@ def test_business_http_list_select_and_run(isolated_runtime, business_http):
     assert client.get("/health").json() == {"status": "ok"}
     choices = client.post("/business/companies").json()["companies"]
     first = choices[0]
-    assert set(first) == {"name", "id", "context", "selected"}
+    assert set(first) == {"name", "id", "context", "selected", "permissions"}
     headers = {
         "X-Eporedia-Context": first["context"],
         "X-Eporedia-Company": first["id"],

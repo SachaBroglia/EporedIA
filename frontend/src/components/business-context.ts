@@ -7,7 +7,8 @@ export const BusinessAccess = createContext<Access | null>(null);
 export function useBusinessAccess() { return useContext(BusinessAccess); }
 
 // Best-effort notification; server-side context checks remain authoritative.
-export function notifyBusinessChange() {
+export function notifyBusinessChange(local = true) {
+  if (local) window.dispatchEvent(new Event("eporedia-business-context"));
   if (typeof BroadcastChannel === "undefined") return;
   try {
     const channel = new BroadcastChannel("eporedia-business-context");

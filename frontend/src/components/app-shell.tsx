@@ -12,6 +12,8 @@ import {
   type Locale,
 } from "@/i18n";
 
+import { CompanySelector, useModuleAccess } from "./business-gate";
+
 type AppShellProps = {
   locale: Locale;
   children: ReactNode;
@@ -27,19 +29,20 @@ export default function AppShell({
 
   const [menuOpen, setMenuOpen] = useState(false);
 
+  const canAccess = useModuleAccess();
   const activeModules = [
     {
       label: dictionary.navigation.overview,
       href: `/${locale}`,
     },
-    {
+    ...(canAccess("assistant") ? [{
       label: dictionary.navigation.assistant,
       href: `/${locale}/assistant`,
-    },
-    {
+    }] : []),
+    ...(canAccess("documents") ? [{
       label: dictionary.navigation.documents,
       href: `/${locale}/documents`,
-    },
+    }] : []),
     {
       label: "Account",
       href: `/${locale}/account`,
@@ -151,6 +154,7 @@ export default function AppShell({
         </header>
 
         <main className="mx-auto max-w-7xl p-4 md:p-10">
+          <CompanySelector locale={locale} />
           {children}
         </main>
       </div>
