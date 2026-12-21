@@ -226,6 +226,15 @@ class LocalArchiveStore:
             os.fsync(directory)
 
     def read(self, ref: ArchiveObject, expected: ContentInfo) -> bytes:
+        return self._verified_object(ref, expected)[0]
+
+    def verified_envelope(self, ref: ArchiveObject, expected: ContentInfo) -> bytes:
+        """Return the exact encrypted bytes verified against catalog metadata."""
+        return self._verified_object(ref, expected)[1]
+
+    def _verified_object(
+        self, ref: ArchiveObject, expected: ContentInfo
+    ) -> tuple[bytes, bytes]:
         name = _object_name(ref)
         if not isinstance(expected, ContentInfo):
             raise TypeError("Verified archive metadata is required.")
@@ -253,7 +262,7 @@ class LocalArchiveStore:
             sha256(plaintext).digest(), expected.sha256_digest
         ):
             raise ArchiveIntegrityError("Archive verification failed.")
-        return plaintext
+        return plaintext, encrypted
 
     @staticmethod
     def _read_envelope(directory: int, name: str, size: int) -> bytes:
