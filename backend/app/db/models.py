@@ -1,6 +1,6 @@
 """Company, site, user, membership and scoped role records."""
 
-from datetime import datetime
+from datetime import date, datetime
 from uuid import UUID
 
 import sqlalchemy as sa
@@ -255,3 +255,106 @@ class AuthSession(Base):
     )
     selected_company_id: Mapped[UUID | None]
     selected_revision: Mapped[UUID | None]
+
+
+class ArchiveDocument(Base):
+    """Logical document; business content and file bytes are separate."""
+
+    __tablename__ = "archive_documents"
+    __table_args__ = (
+        sa.UniqueConstraint("company_id", "id", name="uq_archive_documents_company_id"),
+        sa.ForeignKeyConstraint(
+            ["company_id", "site_id"],
+            ["sites.company_id", "sites.id"],
+            name="fk_archive_documents_site",
+            ondelete="RESTRICT",
+        ),
+        sa.ForeignKeyConstraint(
+            ["company_id", "created_by"],
+            ["memberships.company_id", "memberships.user_id"],
+            name="fk_archive_documents_creator",
+            ondelete="RESTRICT",
+        ),
+        sa.CheckConstraint("title ~ '[^[:space:]]'", name="ck_archive_documents_title"),
+        sa.CheckConstraint(
+            "category ~ '^[a-z][a-z0-9_]*$'", name="ck_archive_documents_category"
+        ),
+        sa.Index("ix_archive_documents_date", "company_id", "document_date", "id"),
+        sa.Index("ix_archive_documents_site", "company_id", "site_id"),
+    )
+    id: Mapped[UUID] = mapped_column(
+        primary_key=True, server_default=sa.text("gen_random_uuid()")
+    )
+    company_id: Mapped[UUID] = mapped_column(
+        sa.ForeignKey("companies.id", ondelete="RESTRICT")
+    )
+    site_id: Mapped[UUID | None]
+    created_by: Mapped[UUID]
+    title: Mapped[str] = mapped_column(sa.String(200))
+    category: Mapped[str] = mapped_column(sa.String(40))
+    document_date: Mapped[date | None] = mapped_column(sa.Date)
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), server_default=sa.func.now()
+    )
+
+
+class ArchiveVersion(Base):
+    """Version metadata and content identity; never a client-supplied path."""
+
+    __tablename__ = "archive_versions"
+    __table_args__ = (
+        sa.ForeignKeyConstraint(
+            ["company_id", "document_id"],
+            ["archive_documents.company_id", "archive_documents.id"],
+            name="fk_archive_versions_document",
+            ondelete="RESTRICT",
+        ),
+        sa.ForeignKeyConstraint(
+            ["company_id", "created_by"],
+            ["memberships.company_id", "memberships.user_id"],
+            name="fk_archive_versions_creator",
+            ondelete="RESTRICT",
+        ),
+        sa.UniqueConstraint(
+            "company_id",
+            "document_id",
+            "version_number",
+            name="uq_archive_versions_number",
+        ),
+        sa.CheckConstraint("version_number > 0", name="ck_archive_versions_number"),
+        sa.CheckConstraint(
+            "original_filename ~ '[^[:space:]]' "
+            "AND original_filename NOT IN ('.', '..') "
+            "AND position('/' in original_filename) = 0 "
+            "AND position(chr(92) in original_filename) = 0 "
+            "AND original_filename !~ '[[:cntrl:]]'",
+            name="ck_archive_versions_filename",
+        ),
+        sa.CheckConstraint(
+            "content_type ~ '^[a-z0-9][a-z0-9.+-]*/[a-z0-9][a-z0-9.+-]*$'",
+            name="ck_archive_versions_content_type",
+        ),
+        sa.CheckConstraint("byte_size > 0", name="ck_archive_versions_size"),
+        sa.CheckConstraint(
+            "octet_length(sha256_digest) = 32", name="ck_archive_versions_digest"
+        ),
+        sa.CheckConstraint(
+            "storage_state IN ('pending', 'ready', 'failed')",
+            name="ck_archive_versions_state",
+        ),
+    )
+    id: Mapped[UUID] = mapped_column(
+        primary_key=True, server_default=sa.text("gen_random_uuid()")
+    )
+    company_id: Mapped[UUID]
+    document_id: Mapped[UUID]
+    created_by: Mapped[UUID]
+    version_number: Mapped[int]
+    original_filename: Mapped[str] = mapped_column(sa.String(255))
+    content_type: Mapped[str] = mapped_column(sa.String(127))
+    byte_size: Mapped[int] = mapped_column(sa.BigInteger)
+    sha256_digest: Mapped[bytes] = mapped_column(sa.LargeBinary)
+    storage_state: Mapped[str] = mapped_column(sa.String(16), server_default="pending")
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), server_default=sa.func.now()
+    )

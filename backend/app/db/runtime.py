@@ -19,6 +19,8 @@ TENANT_TABLES = (
     "role_assignments",
     "roles",
     "role_permissions",
+    "archive_documents",
+    "archive_versions",
 )
 READ_TABLES = (*TENANT_TABLES, "permissions")
 PRIVATE_AUTH_TABLES = ("auth_login_attempts", "auth_sessions")

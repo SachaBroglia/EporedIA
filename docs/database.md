@@ -321,3 +321,52 @@ Initial per-process budgets allow two simultaneous business operations
 with a burst of 20 and a refill of one per second. Company switches use
 a separate budget. Ingress size and duration limits, audits and full
 browser validation remain deployment work.
+
+## Phase 6.41A — Permanent document catalog foundation
+
+Migration `0009` introduces two metadata tables, not a file upload service:
+
+- `archive_documents`: a logical document, its company, optional site,
+  category, title, document date, creator membership and creation timestamp.
+- `archive_versions`: individually identified versions, their original
+  display filename, MIME type, size, SHA-256 digest and storage state.
+  Version numbers are positive and unique within each document. The
+  server-generated version UUID can identify the future storage object.
+  No absolute path, external URL or file bytes are stored in the catalog.
+
+Composite foreign keys forbid attaching a version, site or creator from
+another company's context. Historical creator memberships cannot be deleted
+while referenced; they can be suspended. Multiple versions can remain
+associated with an old invoice or contract. Identical content across companies is not
+deduplicated or shared. The digest identifies content; it is not encryption
+or proof of who issued the document. New versions default to `pending`.
+Only the future verified storage workflow may mark bytes as `ready`.
+
+The new `archive.read` permission is deliberately independent of the
+existing temporary-document permissions. No role receives it by default.
+Row-level security restricts both tables to active memberships and the
+transaction's selected company. A company-wide archive reader may see
+its historical records across sites (including closed sites); a site-only
+reader sees records only for the assigned active site. A company-wide
+permission for a different action cannot extend a site-only archive grant.
+Versions inherit the visibility of their parent document. The revision
+snapshot and authenticated session must also be verified by the future
+archive HTTP boundary; database context alone is not session authentication.
+At this milestone the archive read grant covers all categories within the
+assigned scope, not individual documents or departments. More restrictive
+classification and document-level access must be designed before mixing
+confidential records with broader company readers.
+
+Rerun the normal migration and restricted runtime provisioning. The
+runtime has SELECT only, with row security enabled, and no insert/update/
+delete grants or policies on the catalog. No archive endpoint exists yet.
+The owner is only for migrations and synthetic development fixtures.
+Downgrading a populated catalog is explicitly refused.
+
+Subsequent milestones will add a bounded write workflow and storage
+provider, verification of actual bytes, separate download and AI
+permissions, audit events, backup/restore and retention controls. Local
+storage can work over an internal network; a cloud provider is an optional
+deployment choice. This catalog is not itself a backup, encrypted vault,
+legally compliant long-term preservation service or production deployment.
+Use synthetic data until storage and access workflows are validated.

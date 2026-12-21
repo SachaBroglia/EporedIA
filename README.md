@@ -1010,6 +1010,7 @@ German and Portuguese.
 - [x] Bounded authentication rate limiting and automatic expired-session cleanup
 - [x] Multilingual account interface and frontend authentication proxy
 - [x] Shared company selector and permission-aware dashboard and navigation
+- [x] Persistent document catalog, version history and tenant-scoped archive permissions
 - [x] Disposable Keycloak integration environment
 - [x] Full-stack authentication validation with HTTPS, PostgreSQL and Chromium
 - [x] Session-bound company selection and protected business API listener

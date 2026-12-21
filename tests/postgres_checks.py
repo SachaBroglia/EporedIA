@@ -4,7 +4,7 @@ import time
 from base64 import urlsafe_b64encode
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-from datetime import timedelta
+from datetime import date, timedelta
 from hashlib import sha256
 from pathlib import Path
 from threading import Barrier
@@ -43,6 +43,8 @@ from backend.app.db.identities import resolve_verified_user
 from backend.app.db.login import complete_login, start_login
 from backend.app.db.memberships import active_membership_revision
 from backend.app.db.models import (
+    ArchiveDocument,
+    ArchiveVersion,
     AuthSession,
     Company,
     LoginAttempt,
@@ -2768,3 +2770,290 @@ def test_business_preflight_checks_permission_without_execution(
     choose(env, state.token, env.ids.b)
     assert state.client.post("/business/check", headers=headers).status_code == 403
     assert not state.calls
+
+
+@pytest.fixture
+def archive_case(isolated_runtime):
+    env, ids = isolated_runtime, isolated_runtime.ids
+    documents, versions = {}, {}
+    with Session(env.owner) as s, s.begin():
+        for name, company, site in (
+            ("company", ids.a, None),
+            ("ivrea", ids.a, ids.ivrea),
+            ("turin", ids.a, ids.turin),
+            ("foreign", ids.b, ids.pola),
+        ):
+            document = ArchiveDocument(
+                company_id=company,
+                site_id=site,
+                created_by=ids.marta,
+                title=f"Synthetic {name}",
+                category="invoice",
+                document_date=date(2020, 1, 1),
+            )
+            s.add(document)
+            s.flush()
+            documents[name] = document.id
+            version = ArchiveVersion(
+                company_id=company,
+                document_id=document.id,
+                created_by=ids.marta,
+                version_number=1,
+                original_filename="synthetic.pdf",
+                content_type="application/pdf",
+                byte_size=100,
+                sha256_digest=sha256(b"synthetic content").digest(),
+            )
+            s.add(version)
+            s.flush()
+            versions[name] = version.id
+        second = ArchiveVersion(
+            company_id=ids.a,
+            document_id=documents["company"],
+            created_by=ids.marta,
+            version_number=2,
+            original_filename="revised.pdf",
+            content_type="application/pdf",
+            byte_size=120,
+            sha256_digest=sha256(b"different synthetic content").digest(),
+        )
+        s.add(second)
+        s.flush()
+        versions["second"] = second.id
+    return SimpleNamespace(env=env, documents=documents, versions=versions)
+
+
+def test_archive_metadata_retains_versions_and_uses_pending_default(archive_case):
+    case, env = archive_case, archive_case.env
+    with Session(env.owner) as s:
+        document = s.get(ArchiveDocument, case.documents["company"])
+        assert document.document_date == date(2020, 1, 1)
+        assert document.created_at.tzinfo
+        rows = s.scalars(
+            sa.select(ArchiveVersion)
+            .where(ArchiveVersion.document_id == document.id)
+            .order_by(ArchiveVersion.version_number)
+        ).all()
+        assert [row.version_number for row in rows] == [1, 2]
+        assert [row.storage_state for row in rows] == ["pending", "pending"]
+        assert rows[0].sha256_digest != rows[1].sha256_digest
+        # Identical content in different companies remains independently addressed.
+        other = s.get(ArchiveVersion, case.versions["foreign"])
+        assert other.sha256_digest == rows[0].sha256_digest
+        assert other.id != rows[0].id
+
+
+def test_archive_permission_is_separate_from_temporary_documents(archive_case):
+    env = archive_case.env
+    business_grant(env, "documents.upload", "documents.read", "documents.ask")
+    with tenant_session(env.runtime, user_id=env.ids.marta, company_id=env.ids.a) as s:
+        assert s.get(Permission, "archive.read") is not None
+        assert visible_ids(s, ArchiveDocument) == set()
+        assert visible_ids(s, ArchiveVersion) == set()
+
+
+def test_archive_company_read_isolates_both_documents_and_versions(archive_case):
+    case, env = archive_case, archive_case.env
+    business_grant(env, "archive.read")
+    with tenant_session(env.runtime, user_id=env.ids.marta, company_id=env.ids.a) as s:
+        assert visible_ids(s, ArchiveDocument) == {
+            case.documents[name] for name in ("company", "ivrea", "turin")
+        }
+        assert visible_ids(s, ArchiveVersion) == {
+            case.versions[name] for name in ("company", "ivrea", "turin", "second")
+        }
+        assert s.get(ArchiveDocument, case.documents["foreign"]) is None
+        assert s.get(ArchiveVersion, case.versions["foreign"]) is None
+    with tenant_session(env.runtime, user_id=env.ids.marta, company_id=env.ids.b) as s:
+        assert visible_ids(s, ArchiveDocument) == set()
+        assert visible_ids(s, ArchiveVersion) == set()
+    business_grant(env, "archive.read", role=env.ids.reviewer)
+    with tenant_session(env.runtime, user_id=env.ids.marta, company_id=env.ids.b) as s:
+        assert visible_ids(s, ArchiveDocument) == {case.documents["foreign"]}
+        assert visible_ids(s, ArchiveVersion) == {case.versions["foreign"]}
+
+
+def test_archive_site_read_does_not_combine_roles_or_include_company_records(
+    archive_case,
+):
+    case, env = archive_case, archive_case.env
+    business_grant(env, "archive.read", role=env.ids.mover)
+    with tenant_session(env.runtime, user_id=env.ids.marta, company_id=env.ids.a) as s:
+        assert visible_ids(s, ArchiveDocument) == {case.documents["ivrea"]}
+        assert visible_ids(s, ArchiveVersion) == {case.versions["ivrea"]}
+    with env.owner.begin() as conn:
+        conn.execute(
+            sa.update(Site).where(Site.id == env.ids.ivrea).values(active=False)
+        )
+    with tenant_session(env.runtime, user_id=env.ids.marta, company_id=env.ids.a) as s:
+        assert visible_ids(s, ArchiveDocument) == set()
+        assert visible_ids(s, ArchiveVersion) == set()
+    # Company-wide readers can still consult the history of a closed site.
+    business_grant(env, "archive.read")
+    with tenant_session(env.runtime, user_id=env.ids.marta, company_id=env.ids.a) as s:
+        assert case.documents["ivrea"] in visible_ids(s, ArchiveDocument)
+        assert case.versions["ivrea"] in visible_ids(s, ArchiveVersion)
+
+
+def test_archive_role_grant_to_another_user_does_not_leak(archive_case):
+    case, env = archive_case, archive_case.env
+    business_grant(env, "archive.read", role=env.ids.unrelated)
+    with tenant_session(env.runtime, user_id=env.ids.marta, company_id=env.ids.a) as s:
+        assert visible_ids(s, ArchiveDocument) == set()
+    with tenant_session(env.runtime, user_id=env.ids.luca, company_id=env.ids.a) as s:
+        assert case.documents["company"] in visible_ids(s, ArchiveDocument)
+        assert case.versions["company"] in visible_ids(s, ArchiveVersion)
+
+
+def test_archive_revokes_visibility_and_clears_pooled_context(archive_case):
+    case, env = archive_case, archive_case.env
+    business_grant(env, "archive.read")
+    with tenant_session(env.runtime, user_id=env.ids.marta, company_id=env.ids.a) as s:
+        assert case.documents["company"] in visible_ids(s, ArchiveDocument)
+    with Session(env.runtime) as s:
+        assert visible_ids(s, ArchiveDocument) == set()
+        assert visible_ids(s, ArchiveVersion) == set()
+    with env.owner.begin() as conn:
+        conn.execute(
+            sa.delete(RolePermission).where(
+                RolePermission.role_id == env.ids.reader,
+                RolePermission.permission_code == "archive.read",
+            )
+        )
+    with tenant_session(env.runtime, user_id=env.ids.marta, company_id=env.ids.a) as s:
+        assert visible_ids(s, ArchiveDocument) == set()
+        assert visible_ids(s, ArchiveVersion) == set()
+
+
+@pytest.mark.parametrize("inactive", ["membership", "user", "company"])
+def test_archive_rls_hides_inactive_context_even_without_helper(archive_case, inactive):
+    env = archive_case.env
+    business_grant(env, "archive.read")
+    with env.owner.begin() as conn:
+        if inactive == "membership":
+            conn.execute(
+                sa.update(Membership)
+                .where(
+                    Membership.company_id == env.ids.a,
+                    Membership.user_id == env.ids.marta,
+                )
+                .values(status="suspended")
+            )
+        elif inactive == "user":
+            conn.execute(
+                sa.update(User).where(User.id == env.ids.marta).values(active=False)
+            )
+        else:
+            conn.execute(
+                sa.update(Company).where(Company.id == env.ids.a).values(active=False)
+            )
+    with Session(env.runtime) as s:
+        s.execute(
+            sa.text("""
+                SELECT set_config('eporedia.user_id', :user, true),
+                       set_config('eporedia.company_id', :company, true)
+            """),
+            {"user": str(env.ids.marta), "company": str(env.ids.a)},
+        )
+        assert visible_ids(s, ArchiveDocument) == set()
+        assert visible_ids(s, ArchiveVersion) == set()
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("title", "   "),
+        ("category", "BAD CATEGORY"),
+        ("site_id", "foreign_site"),
+        ("created_by", "unknown_user"),
+    ],
+)
+def test_archive_document_constraints(archive_case, field, value):
+    env = archive_case.env
+    values = {
+        "company_id": env.ids.a,
+        "created_by": env.ids.marta,
+        "title": "Synthetic document",
+        "category": "contract",
+    }
+    if value == "foreign_site":
+        value = env.ids.pola
+    elif value == "unknown_user":
+        value = uuid4()
+    values[field] = value
+    with pytest.raises(IntegrityError), env.owner.begin() as conn:
+        conn.execute(sa.insert(ArchiveDocument).values(**values))
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("version_number", 0),
+        ("version_number", 1),
+        ("byte_size", 0),
+        ("sha256_digest", b"invalid"),
+        ("original_filename", "../private.pdf"),
+        ("original_filename", r"folder\private.pdf"),
+        ("original_filename", ".."),
+        ("original_filename", "line\nbreak.pdf"),
+        ("content_type", "not a MIME type"),
+        ("storage_state", "unknown"),
+        ("document_id", "foreign_document"),
+        ("created_by", "unknown_user"),
+    ],
+)
+def test_archive_version_constraints(archive_case, field, value):
+    case, env = archive_case, archive_case.env
+    values = {
+        "company_id": env.ids.a,
+        "document_id": case.documents["company"],
+        "created_by": env.ids.marta,
+        "version_number": 3,
+        "original_filename": "synthetic.pdf",
+        "content_type": "application/pdf",
+        "sha256_digest": sha256(b"example").digest(),
+        "byte_size": 100,
+    }
+    if value == "foreign_document":
+        value = case.documents["foreign"]
+    elif value == "unknown_user":
+        value = uuid4()
+    values[field] = value
+    with pytest.raises(IntegrityError), env.owner.begin() as conn:
+        conn.execute(sa.insert(ArchiveVersion).values(**values))
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "INSERT INTO archive_documents (title) VALUES ('Forbidden')",
+        "INSERT INTO archive_versions (version_number) VALUES (9)",
+        "UPDATE archive_documents SET title='Forbidden'",
+        "UPDATE archive_versions SET storage_state='ready'",
+        "DELETE FROM archive_documents",
+        "DELETE FROM archive_versions",
+        "TRUNCATE archive_documents CASCADE",
+    ],
+)
+def test_archive_runtime_is_read_only(archive_case, sql):
+    env = archive_case.env
+    business_grant(env, "archive.read")
+    with (
+        pytest.raises(DBAPIError) as exc,
+        tenant_session(env.runtime, user_id=env.ids.marta, company_id=env.ids.a) as s,
+    ):
+        s.execute(sa.text(sql))
+    assert exc.value.orig.sqlstate == "42501"
+
+
+def test_archive_downgrade_refuses_to_drop_historical_records(archive_case):
+    env = archive_case.env
+    with (
+        pytest.raises(DBAPIError, match="Archive is not empty"),
+        env.owner.begin() as conn,
+    ):
+        cfg = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+        cfg.attributes["connection"] = conn
+        command.downgrade(cfg, "0008")
+    with Session(env.owner) as s:
+        assert s.get(ArchiveDocument, archive_case.documents["company"]) is not None
