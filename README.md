@@ -1013,6 +1013,7 @@ German and Portuguese.
 - [x] Shared company selector and permission-aware dashboard and navigation
 - [x] Persistent document catalog, version history and tenant-scoped archive permissions
 - [x] Encrypted local document storage with integrity verification and key rotation
+- [x] Transactional archive upload workflow with authorization, verification and idempotent recovery
 - [x] Disposable Keycloak integration environment
 - [x] Full-stack authentication validation with HTTPS, PostgreSQL and Chromium
 - [x] Session-bound company selection and protected business API listener

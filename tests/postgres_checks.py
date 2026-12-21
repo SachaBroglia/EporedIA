@@ -18,11 +18,21 @@ import sqlalchemy as sa
 from alembic import command
 from alembic.config import Config
 from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 
+from backend.app.archive.storage import (
+    ArchiveIntegrityError,
+    ArchiveNotFound,
+    ArchiveObject,
+    ArchiveStorageError,
+    ContentInfo,
+    LocalArchiveStore,
+)
+from backend.app.archive.workflow import UploadMetadata, store_new_document
 from backend.app.auth import provider
 from backend.app.auth.http import LOGIN_COOKIE, SESSION_COOKIE
 from backend.app.auth.oidc import VerifiedIdentity
@@ -57,6 +67,7 @@ from backend.app.db.models import (
     User,
 )
 from backend.app.db.runtime import (
+    ARCHIVE_FUNCTIONS,
     AUTH_FUNCTIONS,
     PRIVATE_AUTH_TABLES,
     TENANT_TABLES,
@@ -3057,3 +3068,542 @@ def test_archive_downgrade_refuses_to_drop_historical_records(archive_case):
         command.downgrade(cfg, "0008")
     with Session(env.owner) as s:
         assert s.get(ArchiveDocument, archive_case.documents["company"]) is not None
+
+
+@pytest.fixture
+def upload_lab(isolated_runtime, tmp_path):
+    env = isolated_runtime
+    root = tmp_path / "objects"
+    root.mkdir(mode=0o700)
+    key_id = uuid4()
+    store = LocalArchiveStore(
+        root, keys={key_id: AESGCM.generate_key(bit_length=256)}, active_key=key_id
+    )
+    return SimpleNamespace(
+        env=env,
+        root=root,
+        store=store,
+        token=login_as_marta(env),
+        request_id=uuid4(),
+        metadata=UploadMetadata(
+            "Synthetic invoice",
+            "invoice",
+            "invoice.pdf",
+            "application/pdf",
+            document_date=date(2020, 3, 10),
+        ),
+        content=b"%PDF-1.7\nSynthetic bytes only; not a real invoice.",
+    )
+
+
+def upload_access(lab, *, role=None):
+    business_grant(lab.env, "archive.read", "archive.upload", role=role)
+    lab.context = choose(lab.env, lab.token)
+
+
+def run_upload(lab, **overrides):
+    args = {
+        "token": lab.token,
+        "context": lab.context,
+        "request_id": lab.request_id,
+        "metadata": lab.metadata,
+        "content": lab.content,
+        "store": lab.store,
+        "engine": lab.env.runtime,
+    }
+    args.update(overrides)
+    return store_new_document(**args)
+
+
+def upload_rows(lab):
+    with Session(lab.env.owner) as s:
+        return (
+            s.scalars(sa.select(ArchiveDocument)).all(),
+            s.scalars(sa.select(ArchiveVersion)).all(),
+        )
+
+
+class ObservedStore:
+    """Track real I/O and allow controlled synthetic interruptions."""
+
+    def __init__(self, lab, *, after_put=None):
+        self.lab = lab
+        self.after_put = after_put
+        self.puts = 0
+        self.reads = 0
+
+    def put(self, ref, content):
+        assert self.lab.env.runtime.pool.checkedout() == 0
+        self.puts += 1
+        result = self.lab.store.put(ref, content)
+        if self.after_put:
+            self.after_put()
+        return result
+
+    def read(self, ref, info):
+        assert self.lab.env.runtime.pool.checkedout() == 0
+        self.reads += 1
+        return self.lab.store.read(ref, info)
+
+
+def test_archive_upload_persists_verified_bytes_and_catalog(upload_lab):
+    lab = upload_lab
+    upload_access(lab)
+    observed = ObservedStore(lab)
+    receipt = run_upload(lab, store=observed)
+    documents, versions = upload_rows(lab)
+    assert len(documents) == len(versions) == 1
+    doc, version = documents[0], versions[0]
+    assert (doc.id, version.id) == (receipt.document_id, receipt.version_id)
+    assert doc.company_id == version.company_id == receipt.company_id == lab.env.ids.a
+    assert doc.created_by == version.created_by == lab.env.ids.marta
+    assert doc.document_date == lab.metadata.document_date
+    assert doc.title == lab.metadata.title
+    assert version.version_number == 1
+    assert version.upload_request_id == lab.request_id
+    assert version.storage_state == "ready"
+    assert version.byte_size == len(lab.content)
+    assert version.sha256_digest == sha256(lab.content).digest()
+    assert observed.puts == observed.reads == 1
+    ref = ArchiveObject(receipt.company_id, receipt.version_id)
+    assert lab.store.read(ref, receipt.content) == lab.content
+    assert (
+        lab.content
+        not in (
+            lab.root / ref.company_id.hex / (ref.version_id.hex + ".enc")
+        ).read_bytes()
+    )
+
+
+def test_archive_ready_retry_reuses_same_ids_without_writing(upload_lab):
+    lab = upload_lab
+    upload_access(lab)
+    first = run_upload(lab)
+    observed = ObservedStore(lab)
+    second = run_upload(lab, store=observed)
+    assert first == second
+    assert observed.puts == 0 and observed.reads == 1
+    assert all(len(rows) == 1 for rows in upload_rows(lab))
+
+
+@pytest.mark.parametrize("change", ["bytes", "metadata", "site"])
+def test_archive_request_id_cannot_be_reused_with_changed_input(upload_lab, change):
+    lab = upload_lab
+    upload_access(lab)
+    receipt = run_upload(lab)
+    observed = ObservedStore(lab)
+    args = {}
+    if change == "bytes":
+        args["content"] = b"different synthetic bytes"
+    elif change == "metadata":
+        args["metadata"] = replace(lab.metadata, title="Changed")
+    else:
+        args["metadata"] = replace(lab.metadata, site_id=lab.env.ids.ivrea)
+    with pytest.raises(PermissionError):
+        run_upload(lab, store=observed, **args)
+    assert observed.puts == observed.reads == 0
+    assert all(len(rows) == 1 for rows in upload_rows(lab))
+    assert upload_rows(lab)[1][0].id == receipt.version_id
+
+
+def test_archive_request_id_is_not_reused_when_company_changes(upload_lab):
+    lab = upload_lab
+    business_grant(lab.env, "archive.read", "archive.upload", role=lab.env.ids.reviewer)
+    upload_access(lab)
+    first = run_upload(lab)
+    other_context = choose(lab.env, lab.token, lab.env.ids.b)
+    observed = ObservedStore(lab)
+    for context in (lab.context, other_context):
+        with pytest.raises(PermissionError):
+            run_upload(lab, context=context, store=observed)
+    assert observed.puts == observed.reads == 0
+    assert all(len(rows) == 1 for rows in upload_rows(lab))
+    assert first.company_id == lab.env.ids.a
+
+
+def test_archive_same_request_key_is_independent_for_different_users(upload_lab):
+    lab = upload_lab
+    business_grant(
+        lab.env, "archive.read", "archive.upload", role=lab.env.ids.unrelated
+    )
+    upload_access(lab)
+    first = run_upload(lab)
+    luca = issue_session(
+        lab.env.runtime, VerifiedIdentity("https://demo.invalid", "Luca", None)
+    )
+    assert luca is not None
+    other = run_upload(lab, token=luca.token, context=choose(lab.env, luca.token))
+    assert first.version_id != other.version_id
+    assert all(len(rows) == 2 for rows in upload_rows(lab))
+
+
+@pytest.mark.parametrize(
+    "grants",
+    [[], ["archive.read"], ["archive.upload"], ["documents.upload", "documents.read"]],
+)
+def test_archive_upload_requires_both_explicit_archive_permissions(upload_lab, grants):
+    lab = upload_lab
+    if grants:
+        business_grant(lab.env, *grants)
+    lab.context = choose(lab.env, lab.token)
+    observed = ObservedStore(lab)
+    with pytest.raises(PermissionError):
+        run_upload(lab, store=observed)
+    assert observed.puts == observed.reads == 0
+    assert upload_rows(lab) == ([], [])
+    assert list(lab.root.iterdir()) == []
+
+
+@pytest.mark.parametrize("case", ["missing", "stale", "revoked", "no_selection"])
+def test_archive_upload_rejects_bad_session_or_context(upload_lab, case):
+    lab = upload_lab
+    if case == "no_selection":
+        business_grant(lab.env, "archive.read", "archive.upload")
+        lab.context = UUID(company_options(lab.env.runtime, lab.token)[0]["context"])
+    else:
+        upload_access(lab)
+    if case == "missing":
+        lab.token = "invalid"
+    elif case == "stale":
+        lab.context = uuid4()
+    elif case == "revoked":
+        assert revoke_session(lab.env.runtime, lab.token)
+    observed = ObservedStore(lab)
+    with pytest.raises((InvalidSession, PermissionError)):
+        run_upload(lab, store=observed)
+    assert observed.puts == observed.reads == 0
+    assert upload_rows(lab) == ([], [])
+
+
+def test_archive_site_upload_cannot_expand_site_grant_or_use_foreign_site(upload_lab):
+    lab = upload_lab
+    business_grant(lab.env, "archive.read")
+    business_grant(lab.env, "archive.upload", role=lab.env.ids.mover)
+    lab.context = choose(lab.env, lab.token)
+    for site_id in (None, lab.env.ids.turin, lab.env.ids.pola):
+        with pytest.raises(PermissionError):
+            run_upload(lab, metadata=replace(lab.metadata, site_id=site_id))
+    receipt = run_upload(lab, metadata=replace(lab.metadata, site_id=lab.env.ids.ivrea))
+    assert receipt.company_id == lab.env.ids.a
+    assert upload_rows(lab)[0][0].site_id == lab.env.ids.ivrea
+
+
+def test_archive_does_not_upload_to_inactive_site_even_with_company_grant(upload_lab):
+    lab = upload_lab
+    with lab.env.owner.begin() as conn:
+        conn.execute(
+            sa.update(Site).where(Site.id == lab.env.ids.ivrea).values(active=False)
+        )
+    upload_access(lab)
+    with pytest.raises(PermissionError):
+        run_upload(lab, metadata=replace(lab.metadata, site_id=lab.env.ids.ivrea))
+    assert upload_rows(lab) == ([], [])
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("title", "   "),
+        ("title", "hello\nworld"),
+        ("category", "BAD CATEGORY"),
+        ("original_filename", "../secret.pdf"),
+        ("original_filename", r"folder\secret.pdf"),
+        ("content_type", "application/x-executable"),
+        ("site_id", "not-a-uuid"),
+        ("document_date", "2020-01-01"),
+    ],
+)
+def test_archive_upload_metadata_validation(upload_lab, field, value):
+    with pytest.raises(ValueError):
+        replace(upload_lab.metadata, **{field: value})
+
+
+def test_archive_storage_failure_leaves_pending_and_retry_finishes(upload_lab):
+    lab = upload_lab
+    upload_access(lab)
+
+    class Unavailable:
+        def put(self, *_):
+            raise ArchiveStorageError("Synthetic write failure.")
+
+        def read(self, *_):
+            pytest.fail("Read after failed write")
+
+    with pytest.raises(ArchiveStorageError):
+        run_upload(lab, store=Unavailable())
+    documents, versions = upload_rows(lab)
+    assert len(documents) == len(versions) == 1
+    assert versions[0].storage_state == "pending"
+    receipt = run_upload(lab)
+    assert receipt.version_id == versions[0].id
+    assert upload_rows(lab)[1][0].storage_state == "ready"
+
+
+def test_archive_uncertain_publication_retries_same_encrypted_object(upload_lab):
+    lab = upload_lab
+    upload_access(lab)
+
+    def interrupt():
+        raise ArchiveStorageError("Synthetic interruption after publication.")
+
+    with pytest.raises(ArchiveStorageError):
+        run_upload(lab, store=ObservedStore(lab, after_put=interrupt))
+    version = upload_rows(lab)[1][0]
+    ref = ArchiveObject(version.company_id, version.id)
+    path = lab.root / ref.company_id.hex / (ref.version_id.hex + ".enc")
+    before = path.read_bytes()
+    assert version.storage_state == "pending"
+    receipt = run_upload(lab)
+    assert receipt.version_id == version.id
+    assert path.read_bytes() == before
+    assert upload_rows(lab)[1][0].storage_state == "ready"
+
+
+@pytest.mark.parametrize(
+    "change", ["logout", "switch", "grant", "membership", "company", "user"]
+)
+def test_archive_rechecks_live_access_after_storage_before_ready(upload_lab, change):
+    lab, env = upload_lab, upload_lab.env
+    upload_access(lab)
+
+    def invalidate():
+        if change == "logout":
+            assert revoke_session(env.runtime, lab.token)
+        elif change == "switch":
+            choose(env, lab.token, env.ids.b)
+        else:
+            with env.owner.begin() as conn:
+                if change == "grant":
+                    conn.execute(
+                        sa.delete(RolePermission).where(
+                            RolePermission.role_id == env.ids.reader,
+                            RolePermission.permission_code == "archive.upload",
+                        )
+                    )
+                elif change == "membership":
+                    conn.execute(
+                        sa.update(Membership)
+                        .where(
+                            Membership.company_id == env.ids.a,
+                            Membership.user_id == env.ids.marta,
+                        )
+                        .values(status="suspended")
+                    )
+                elif change == "company":
+                    conn.execute(
+                        sa.update(Company)
+                        .where(Company.id == env.ids.a)
+                        .values(active=False)
+                    )
+                else:
+                    conn.execute(
+                        sa.update(User)
+                        .where(User.id == env.ids.marta)
+                        .values(active=False)
+                    )
+
+    with pytest.raises((PermissionError, InvalidSession)):
+        run_upload(lab, store=ObservedStore(lab, after_put=invalidate))
+    version = upload_rows(lab)[1][0]
+    assert version.storage_state == "pending"
+    if change == "switch":
+        lab.context = choose(env, lab.token, env.ids.a)
+        receipt = run_upload(lab)
+        assert receipt.version_id == version.id
+        assert upload_rows(lab)[1][0].storage_state == "ready"
+
+
+def test_archive_failed_verification_never_marks_ready(upload_lab):
+    lab = upload_lab
+    upload_access(lab)
+
+    class BadRead(ObservedStore):
+        def read(self, ref, info):
+            data = super().read(ref, info)
+            return b"x" * len(data)
+
+    with pytest.raises(ArchiveIntegrityError):
+        run_upload(lab, store=BadRead(lab))
+    assert upload_rows(lab)[1][0].storage_state == "pending"
+
+
+def test_archive_ready_retry_does_not_repair_a_missing_historical_object(upload_lab):
+    lab = upload_lab
+    upload_access(lab)
+    receipt = run_upload(lab)
+    path = lab.root / receipt.company_id.hex / (receipt.version_id.hex + ".enc")
+    path.unlink()
+    observed = ObservedStore(lab)
+    with pytest.raises(ArchiveNotFound):
+        run_upload(lab, store=observed)
+    assert observed.puts == 0 and observed.reads == 1
+    assert not path.exists()
+    assert upload_rows(lab)[1][0].storage_state == "ready"
+
+
+def test_archive_concurrent_retries_in_separate_sessions_create_one_object(upload_lab):
+    lab, env = upload_lab, upload_lab.env
+    upload_access(lab)
+    other_token = login_as_marta(env)
+    other_context = choose(env, other_token)
+    other_engine = sa.create_engine(
+        env.runtime.url,
+        hide_parameters=True,
+        connect_args={"options": "-c search_path=" + current_business_schema(env)},
+    )
+    barrier = Barrier(2)
+
+    def submit(**kwargs):
+        barrier.wait(timeout=10)
+        return run_upload(lab, **kwargs)
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(submit)
+            second = pool.submit(
+                submit, token=other_token, context=other_context, engine=other_engine
+            )
+            receipts = [first.result(timeout=20), second.result(timeout=20)]
+        assert receipts[0] == receipts[1]
+        assert all(len(rows) == 1 for rows in upload_rows(lab))
+        directory = lab.root / receipts[0].company_id.hex
+        assert len(list(directory.iterdir())) == 1
+    finally:
+        other_engine.dispose()
+
+
+def test_archive_sql_functions_are_narrow_and_private_helper_not_granted(upload_lab):
+    env = upload_lab.env
+    with Session(env.runtime) as s:
+        assert not s.scalar(
+            sa.text(
+                "SELECT has_function_privilege('archive_upload_context(bytea,uuid,uuid)', 'EXECUTE')"
+            )
+        )
+        for signature in ARCHIVE_FUNCTIONS:
+            assert s.scalar(
+                sa.text("SELECT has_function_privilege(:signature, 'EXECUTE')"),
+                {"signature": signature},
+            )
+            row = s.execute(
+                sa.text("""
+                SELECT p.prosecdef, p.proconfig,
+                    EXISTS (SELECT 1 FROM aclexplode(p.proacl) acl
+                            WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE')
+                FROM pg_proc p WHERE p.oid = CAST(:signature AS regprocedure)
+            """),
+                {"signature": signature},
+            ).one()
+            assert row[0] and "search_path=pg_catalog, pg_temp" in row[1] and not row[2]
+    with Session(env.runtime) as s, s.begin():
+        assert not s.scalar(
+            sa.text("""
+            SELECT archive_confirm_upload(:token, :context, :request, NULL, :version, :size, :digest)
+        """),
+            {
+                "token": secret_digest(upload_lab.token),
+                "context": uuid4(),
+                "request": uuid4(),
+                "version": uuid4(),
+                "size": 1,
+                "digest": b"x" * 32,
+            },
+        )
+
+
+def test_archive_upload_downgrade_refuses_to_lose_request_history(upload_lab):
+    lab = upload_lab
+    upload_access(lab)
+    receipt = run_upload(lab)
+    with (
+        pytest.raises(DBAPIError, match="Archive upload history exists"),
+        lab.env.owner.begin() as conn,
+    ):
+        cfg = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+        cfg.attributes["connection"] = conn
+        command.downgrade(cfg, "0009")
+    assert upload_rows(lab)[1][0].id == receipt.version_id
+
+
+def test_archive_sql_reservation_denies_stale_scope_and_invalid_media(upload_lab):
+    lab = upload_lab
+    upload_access(lab)
+    params = {
+        "token": secret_digest(lab.token),
+        "context": lab.context,
+        "request": lab.request_id,
+        "site": None,
+        "size": len(lab.content),
+        "digest": sha256(lab.content).digest(),
+        "media": "application/pdf",
+    }
+    query = sa.text("""
+        SELECT * FROM archive_reserve_upload(
+            :token, :context, :request, :site, 'Synthetic', 'invoice',
+            NULL, 'invoice.pdf', :media, :size, :digest
+        )
+    """)
+    for override in (
+        {"context": uuid4()},
+        {"site": lab.env.ids.pola},
+        {"size": 10485761},
+        {"media": "application/x-executable"},
+    ):
+        with Session(lab.env.runtime) as s, s.begin():
+            assert s.execute(query, {**params, **override}).one_or_none() is None
+    assert upload_rows(lab) == ([], [])
+
+
+def test_archive_sql_confirmation_requires_exact_reservation(upload_lab):
+    lab = upload_lab
+    upload_access(lab)
+
+    def interrupt():
+        raise ArchiveStorageError("Synthetic interruption.")
+
+    with pytest.raises(ArchiveStorageError):
+        run_upload(lab, store=ObservedStore(lab, after_put=interrupt))
+    version = upload_rows(lab)[1][0]
+    params = {
+        "token": secret_digest(lab.token),
+        "context": lab.context,
+        "request": lab.request_id,
+        "site": None,
+        "version": version.id,
+        "size": version.byte_size,
+        "digest": version.sha256_digest,
+    }
+    query = sa.text("""
+        SELECT archive_confirm_upload(
+            :token, :context, :request, :site, :version, :size, :digest
+        )
+    """)
+    for override in (
+        {"request": uuid4()},
+        {"site": lab.env.ids.ivrea},
+        {"version": uuid4()},
+        {"size": 1},
+        {"digest": b"x" * 32},
+    ):
+        with Session(lab.env.runtime) as s, s.begin():
+            assert s.scalar(query, {**params, **override}) is False
+    assert upload_rows(lab)[1][0].storage_state == "pending"
+    assert run_upload(lab).version_id == version.id
+
+
+def test_archive_write_metadata_disagreement_is_not_confirmed(upload_lab):
+    lab = upload_lab
+    upload_access(lab)
+
+    class BadReceipt(ObservedStore):
+        def put(self, ref, content):
+            real = super().put(ref, content)
+            return ContentInfo(real.byte_size, b"x" * 32)
+
+    store = BadReceipt(lab)
+    with pytest.raises(ArchiveIntegrityError):
+        run_upload(lab, store=store)
+    assert store.reads == 0
+    assert upload_rows(lab)[1][0].storage_state == "pending"
+    run_upload(lab)
+    assert upload_rows(lab)[1][0].storage_state == "ready"

@@ -35,6 +35,10 @@ AUTH_FUNCTIONS = (
     "auth_company_options(bytea)",
     "auth_select_company(bytea, uuid, uuid)",
 )
+ARCHIVE_FUNCTIONS = (
+    "archive_reserve_upload(bytea, uuid, uuid, uuid, text, text, date, text, text, bigint, bytea)",
+    "archive_confirm_upload(bytea, uuid, uuid, uuid, uuid, bigint, bytea)",
+)
 
 
 def runtime_engine(variable: str = "EPOREDIA_RUNTIME_DATABASE_URL") -> Engine:
@@ -48,8 +52,8 @@ def grant_runtime_reads(connection: Connection, *, schema: str, role: str) -> No
     """Owner-only provisioning for an existing dedicated development role.
 
     Identifiers are quoted. Runtime login creation and credential handling
-    are separate. Grant metadata reads and narrow auth functions only; no
-    direct table writes, secret table reads or role membership is granted.
+    are separate. Grant metadata reads and narrow auth/archive functions;
+    no direct table writes, secret table reads or role membership is granted.
     """
     attrs = connection.execute(
         sa.text("""
@@ -74,7 +78,7 @@ def grant_runtime_reads(connection: Connection, *, schema: str, role: str) -> No
     for table in PRIVATE_AUTH_TABLES:
         qualified = f"{schema_sql}.{quote(table)}"
         connection.exec_driver_sql(f"REVOKE ALL ON TABLE {qualified} FROM {role_sql}")
-    for signature in AUTH_FUNCTIONS:
+    for signature in (*AUTH_FUNCTIONS, *ARCHIVE_FUNCTIONS):
         name, arguments = signature.split("(", 1)
         function = f"{schema_sql}.{quote(name)}({arguments}"
         connection.exec_driver_sql(f"REVOKE ALL ON FUNCTION {function} FROM {role_sql}")

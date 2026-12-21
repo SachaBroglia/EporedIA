@@ -36,7 +36,10 @@ class Decision:
 
 
 @contextmanager
-def _verified(engine: Engine, token: str) -> Iterator[tuple[Session, bytes, UUID]]:
+def verified_session(
+    engine: Engine, token: str
+) -> Iterator[tuple[Session, bytes, UUID]]:
+    """Hold a verified session only for a short database transaction."""
     digest = secret_digest(token)
     if digest is None:
         raise InvalidSession
@@ -53,7 +56,7 @@ def _verified(engine: Engine, token: str) -> Iterator[tuple[Session, bytes, UUID
 
 def company_options(engine: Engine, token: str) -> list[dict]:
     """Return only active choices for this session, without exposing revisions."""
-    with _verified(engine, token) as (session, digest, user):
+    with verified_session(engine, token) as (session, digest, user):
         rows = session.execute(
             sa.text("SELECT * FROM auth_company_options(:token)"), {"token": digest}
         ).all()
@@ -106,7 +109,7 @@ def company_options(engine: Engine, token: str) -> list[dict]:
 
 def select_company(engine: Engine, token: str, expected: UUID, company: UUID) -> UUID:
     """Compare and swap, including when reselecting the same company."""
-    with _verified(engine, token) as (session, digest, _):
+    with verified_session(engine, token) as (session, digest, _):
         context = session.scalar(
             sa.text("SELECT auth_select_company(:token, :expected, :company)"),
             {"token": digest, "expected": expected, "company": company},
@@ -121,7 +124,7 @@ def authorize(engine: Engine, token: str, context: UUID, path: str) -> Decision:
     required = REQUIRED.get(path)
     if not required or not isinstance(context, UUID):
         raise PermissionError
-    with _verified(engine, token) as (session, digest, user):
+    with verified_session(engine, token) as (session, digest, user):
         row = session.execute(
             sa.text("""
                 SELECT company_id, selected_revision

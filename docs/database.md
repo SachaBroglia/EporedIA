@@ -374,3 +374,33 @@ Use synthetic data until storage and access workflows are validated.
 The separate [encrypted archive storage adapter](archive-storage.md)
 provides the file-object contract for the next write workflow. Its first
 implementation does not yet update catalog rows or mark versions ready.
+
+## Phase 6.41B2 — Verified archive write workflow
+
+Migration `0010` introduces a distinct `archive.upload` permission and an
+optional user-scoped upload-request UUID on archive versions. Existing
+catalog rows are preserved. No existing role receives upload rights.
+Run migrations and the normal runtime grant provisioning again.
+
+The internal new-document workflow requires **both** `archive.read`
+and `archive.upload` in the required company or active site scope.
+Two narrow database functions reserve and confirm the first version of
+a document. They check the real session digest, original selected context,
+active identity/company/membership, access revision and both scoped
+permissions. The private common authorization helper is not executable
+by the runtime login. Function relations are schema-qualified, search
+paths pinned and PUBLIC execution revoked within the migration, following
+[PostgreSQL function security guidance](https://www.postgresql.org/docs/16/sql-createfunction.html).
+
+The functions serialize short decisions with session, user and membership
+changes and lock the selected company/site as needed. The runtime still
+has no direct INSERT/UPDATE/DELETE grants on either archive table.
+The trusted runtime can call only the explicitly provisioned reserve
+and confirm functions; the latter cannot examine the file bytes itself.
+It must not be exposed as an independent browser operation.
+
+See [archive storage](archive-storage.md) for the upload sequence,
+idempotency and recovery semantics. This is the first internally tested
+storage-to-database integration. It is not a public upload API or an
+enforcement boundary for document-level classification, malware scanning,
+retention or legal preservation.

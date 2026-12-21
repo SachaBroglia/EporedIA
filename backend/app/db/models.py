@@ -321,6 +321,9 @@ class ArchiveVersion(Base):
             "version_number",
             name="uq_archive_versions_number",
         ),
+        sa.UniqueConstraint(
+            "created_by", "upload_request_id", name="uq_archive_versions_upload_request"
+        ),
         sa.CheckConstraint("version_number > 0", name="ck_archive_versions_number"),
         sa.CheckConstraint(
             "original_filename ~ '[^[:space:]]' "
@@ -350,6 +353,7 @@ class ArchiveVersion(Base):
     document_id: Mapped[UUID]
     created_by: Mapped[UUID]
     version_number: Mapped[int]
+    upload_request_id: Mapped[UUID | None]
     original_filename: Mapped[str] = mapped_column(sa.String(255))
     content_type: Mapped[str] = mapped_column(sa.String(127))
     byte_size: Mapped[int] = mapped_column(sa.BigInteger)
