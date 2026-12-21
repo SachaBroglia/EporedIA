@@ -26,6 +26,7 @@ function PrivateWorkspace() {
   const [draft, setDraft] = useState("");
   return <div>
     <p>{access?.context ?? "demo"}</p>
+    {access?.canUploadArchive && <p>Archive upload action</p>}
     <input aria-label="Draft" value={draft} onChange={(event) => setDraft(event.target.value)} />
     <button onClick={() => access?.denied(403)}>Refuse access</button>
   </div>;
@@ -161,16 +162,25 @@ describe.each(["it", "en"] as const)("Company workspace (%s)", (locale) => {
     expect(screen.queryByText("Documents card")).toBeNull();
   });
 
-  it("allows archive navigation only with both company-wide archive grants", async () => {
+  it("allows archive navigation and upload with both company-wide archive grants", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(list(a, old, ["archive.read", "archive.upload"])));
     mount(false, "archive");
     await screen.findByText("Archive menu");
     expect(screen.getByRole("textbox", { name: "Draft" })).toBeTruthy();
+    expect(screen.getByText("Archive upload action")).toBeTruthy();
     expect(screen.queryByText("Documents menu")).toBeNull();
   });
 
-  it("blocks direct archive navigation when archive upload is missing", async () => {
+  it("allows read-only archive navigation without an upload action", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(list(a, old, ["archive.read"])));
+    mount(false, "archive");
+    await screen.findByText("Archive menu");
+    expect(screen.getByRole("textbox", { name: "Draft" })).toBeTruthy();
+    expect(screen.queryByText("Archive upload action")).toBeNull();
+  });
+
+  it("blocks archive access for a user with upload but no archive read grant", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(list(a, old, ["archive.upload"])));
     mount(false, "archive");
     await screen.findByText(t.moduleDenied);
     expect(screen.queryByText("Archive menu")).toBeNull();

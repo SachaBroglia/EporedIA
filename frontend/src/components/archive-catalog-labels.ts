@@ -1,0 +1,26 @@
+export const catalogLabels = {
+  it: {
+    catalog: "Documenti archiviati", add: "Carica un documento",
+    search: "Cerca per titolo o nome file", category: "Categoria", all: "Tutte le categorie",
+    from: "Data dal", to: "Data al", apply: "Cerca", clear: "Azzera filtri", refresh: "Aggiorna",
+    loading: "Caricamento dei documenti…", none: "Nessun documento trovato.",
+    failed: "Impossibile consultare l’archivio. Riprova.", invalid: "Controlla l’intervallo di date.",
+    title: "Documento", date: "Data documento", version: "Versione", size: "Dimensione",
+    scope: "Ambito", company: "Azienda", site: "Sede", undated: "—",
+    previous: "Pagina precedente", next: "Pagina successiva",
+    page: "Pagina", invoice: "Fattura", contract: "Contratto", receipt: "Ricevuta", other: "Altro",
+    notice: "Qui puoi consultare i dati dei documenti archiviati. Il download protetto sarà aggiunto successivamente.",
+  },
+  en: {
+    catalog: "Archived documents", add: "Upload a document",
+    search: "Search by title or file name", category: "Category", all: "All categories",
+    from: "Date from", to: "Date to", apply: "Search", clear: "Clear filters", refresh: "Refresh",
+    loading: "Loading documents…", none: "No documents found.",
+    failed: "Unable to browse the archive. Please try again.", invalid: "Check the date range.",
+    title: "Document", date: "Document date", version: "Version", size: "Size",
+    scope: "Scope", company: "Company", site: "Site", undated: "—",
+    previous: "Previous page", next: "Next page",
+    page: "Page", invoice: "Invoice", contract: "Contract", receipt: "Receipt", other: "Other",
+    notice: "Browse archived document details here. Protected downloads will be added later.",
+  },
+} as const;

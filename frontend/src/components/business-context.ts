@@ -2,7 +2,7 @@
 
 import { createContext, useContext } from "react";
 
-type Access = { context: string; companyId?: string; denied: (status: number) => void };
+type Access = { context: string; companyId?: string; canUploadArchive?: boolean; denied: (status: number) => void };
 export const BusinessAccess = createContext<Access | null>(null);
 export function useBusinessAccess() { return useContext(BusinessAccess); }
 

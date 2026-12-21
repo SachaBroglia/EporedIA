@@ -55,7 +55,7 @@ const WorkspaceContext = createContext<WorkspaceState | null>(null);
 export function useModuleAccess() {
   const workspace = useContext(WorkspaceContext);
   return (module: BusinessModule) =>
-    (workspace?.demo === true && module !== "archive") ||
+    (workspace?.demo === true && (module === "assistant" || module === "documents")) ||
     allowedModule(workspace?.active?.permissions ?? [], module);
 }
 
@@ -251,7 +251,8 @@ export default function BusinessGate({ locale, children }: {
     </p>
   );
   return <BusinessAccess.Provider key={path + active.context}
-    value={{ context: active.context, companyId: active.id, denied: workspace.denied }}>
+    value={{ context: active.context, companyId: active.id,
+      canUploadArchive: allowedModule(active.permissions, "archiveUpload"), denied: workspace.denied }}>
     {children}
   </BusinessAccess.Provider>;
 }

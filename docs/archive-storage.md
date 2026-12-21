@@ -306,3 +306,30 @@ The Next.js proxy and catalog view will be added next; no public
 search or download route is added here. Protected byte retrieval,
 integrity checks at retrieval, version-history UI, scanning, recovery
 and retention remain separate work.
+
+## Phase 6.41D2 — Browser catalog
+
+The new Next.js POST route `/api/archive/list` uses only the configured
+private loopback business listener. It performs the bodyless read check
+before consuming the 4 KiB search body, preserves the exact context and
+optional authorized site, and projects a strictly validated bounded
+metadata page (maximum 50 rows, 256 KiB upstream response). Wrong or
+duplicate identifiers, unexpected metadata fields, invalid cursors and
+unmarked responses fail closed. It shares the archive proxy's two
+per-process in-flight slots and never falls back to the synthetic demo.
+
+The Italian and English archive interface now offers a readable table,
+title/filename search, category and date-range filters, and previous/next
+page navigation. The initial page size is 25. Search is explicit; changing
+the applied filters restarts pagination. A response must belong to the
+original company and current query; pending requests are cancelled when
+the query or workspace changes. The interface does not persist search
+terms or metadata in local storage.
+
+Company-wide `archive.read` alone now grants access to the menu, dashboard
+entry and catalog. Only a user with both `archive.read` and
+`archive.upload` sees the separate upload form. Confirmed uploads refresh
+the first catalog page. The site-scoped API remains available, but this
+initial browser view does not yet expose site selection or site names.
+No download, file preview, historical version access, scanning or
+production readiness is implied. Continue to use synthetic documents.

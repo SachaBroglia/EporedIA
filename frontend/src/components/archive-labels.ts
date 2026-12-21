@@ -1,7 +1,7 @@
 export const archiveLabels = {
   it: {
     title: "Archivio documentale",
-    description: "Salva documenti nell’archivio cifrato dell’azienda selezionata.",
+    description: "Cerca e consulta i documenti archiviati dell’azienda selezionata.",
     name: "Titolo del documento", category: "Categoria", date: "Data del documento (facoltativa)",
     file: "Seleziona file", limits: "PDF, JPEG o PNG — massimo 10 MB.",
     upload: "Salva nell’archivio", uploading: "Salvataggio in corso…",
@@ -12,13 +12,13 @@ export const archiveLabels = {
     unsupported: "Formato non supportato o contenuto non valido.",
     rejected: "Dati del documento non validi.",
     uncertain: "Salvataggio non confermato. Riprova lo stesso caricamento per evitare duplicati.",
-    warning: "Per ora usa solo documenti fittizi. La consultazione dell’archivio sarà disponibile in una fase successiva.",
+    warning: "Per ora usa solo documenti fittizi.",
     resetWarning: "Iniziando un nuovo caricamento potresti duplicare un documento già salvato ma non confermato.",
     invoice: "Fattura", contract: "Contratto", receipt: "Ricevuta", other: "Altro",
   },
   en: {
     title: "Document archive",
-    description: "Save documents in the selected company's encrypted archive.",
+    description: "Find and browse documents archived for the selected company.",
     name: "Document title", category: "Category", date: "Document date (optional)",
     file: "Select file", limits: "PDF, JPEG or PNG — maximum 10 MB.",
     upload: "Save to archive", uploading: "Saving document…",
@@ -29,7 +29,7 @@ export const archiveLabels = {
     unsupported: "Unsupported format or invalid content.",
     rejected: "Invalid document data.",
     uncertain: "Save not confirmed. Retry the same upload to avoid duplicates.",
-    warning: "Use synthetic documents only for now. Archive browsing will be available in a later phase.",
+    warning: "Use synthetic documents only for now.",
     resetWarning: "Starting a new upload may duplicate a document already saved but not confirmed.",
     invoice: "Invoice", contract: "Contract", receipt: "Receipt", other: "Other",
   },

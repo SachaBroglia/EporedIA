@@ -45,12 +45,13 @@ export function parseContext(value: unknown): string | null {
 }
 
 
-export type BusinessModule = "assistant" | "documents" | "archive";
+export type BusinessModule = "assistant" | "documents" | "archive" | "archiveUpload";
 
 const requirements: Record<BusinessModule, readonly string[]> = {
   assistant: ["assistant.generate"],
   documents: ["documents.upload", "documents.read", "documents.ask"],
-  archive: ["archive.read", "archive.upload"],
+  archive: ["archive.read"],
+  archiveUpload: ["archive.read", "archive.upload"],
 };
 
 export function allowedModule(permissions: readonly string[], module: BusinessModule): boolean {

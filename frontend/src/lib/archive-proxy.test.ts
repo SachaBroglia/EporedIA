@@ -30,9 +30,11 @@ function saved(data: unknown = receipt) {
 function never(): never { assert.fail("Unexpected upstream access"); }
 
 test("archive grants are independent from temporary analysis", () => {
-  assert.equal(allowedModule(["archive.read"], "archive"), false);
+  assert.equal(allowedModule(["archive.read"], "archive"), true);
+  assert.equal(allowedModule(["archive.read"], "archiveUpload"), false);
   assert.equal(allowedModule(["documents.read", "documents.upload"], "archive"), false);
   assert.equal(allowedModule(["archive.read", "archive.upload"], "archive"), true);
+  assert.equal(allowedModule(["archive.read", "archive.upload"], "archiveUpload"), true);
 });
 test("archive never falls back to synthetic demo or external service", async () => {
   assert.equal((await proxyArchiveUpload(input(), { EPOREDIA_SYNTHETIC_DEMO: "1" }, never)).status, 503);

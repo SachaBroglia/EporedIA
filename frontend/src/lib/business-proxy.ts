@@ -4,6 +4,7 @@ import {
   ARCHIVE_MAX_ENVELOPE, ARCHIVE_REQUEST_HEADER, ARCHIVE_SITE_HEADER,
   isUuid, parseArchiveReceipt, parseCompanies, parseContext,
 } from "./business-contract";
+import { CATALOG_MAX_BODY, CATALOG_MAX_RESPONSE, parseCatalogPage } from "./archive-catalog-contract";
 
 type Env = Record<string, string | undefined>;
 type Work = "/generate" | "/rag/ask";
@@ -56,7 +57,7 @@ async function discard(response: Response) {
   if (response.body && !response.body.locked) await response.body.cancel().catch(() => undefined);
 }
 
-async function boundedJson(response: Response): Promise<unknown> {
+async function boundedJson(response: Response, limit = 128 * 1024): Promise<unknown> {
   const reader = response.body?.getReader();
   if (!reader) throw new Error("Missing response.");
   const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -67,7 +68,7 @@ async function boundedJson(response: Response): Promise<unknown> {
       const part = await reader.read();
       if (part.done) break;
       size += part.value.byteLength;
-      if (size > 128 * 1024) throw new Error("Company response too large.");
+      if (size > limit) throw new Error("Company response too large.");
       text += decoder.decode(part.value, { stream: true });
     }
     return JSON.parse(text + decoder.decode());
@@ -173,7 +174,9 @@ function archiveStatus(response: Response, expected: number): number {
   return Object.hasOwn(archiveErrors, response.status) ? response.status : 503;
 }
 
-async function readArchiveEnvelope(request: Request): Promise<ArrayBuffer | Response> {
+async function readArchiveEnvelope(
+  request: Request, limit = ARCHIVE_MAX_ENVELOPE, timeout = 30000,
+): Promise<ArrayBuffer | Response> {
   const type = request.headers.get("content-type")?.toLowerCase();
   if (type !== "application/json" && type !== "application/json; charset=utf-8") return archiveFail(415);
   const encoding = request.headers.get("content-encoding");
@@ -181,13 +184,13 @@ async function readArchiveEnvelope(request: Request): Promise<ArrayBuffer | Resp
   const header = request.headers.get("content-length");
   if (header !== null && !/^[0-9]{1,10}$/.test(header)) return archiveFail(400);
   const declared = header === null ? null : Number(header);
-  if (declared !== null && declared > ARCHIVE_MAX_ENVELOPE) return archiveFail(413);
+  if (declared !== null && declared > limit) return archiveFail(413);
   if (!request.body) return archiveFail(400);
 
   // The slot cap limits concurrent allocations; count bytes even for chunked input.
-  const buffer = new Uint8Array(declared ?? ARCHIVE_MAX_ENVELOPE);
+  const buffer = new Uint8Array(declared ?? limit);
   const reader = request.body.getReader();
-  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(30000)]);
+  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(timeout)]);
   const cancel = () => { void reader.cancel().catch(() => undefined); };
   signal.addEventListener("abort", cancel, { once: true });
   let size = 0;
@@ -198,7 +201,7 @@ async function readArchiveEnvelope(request: Request): Promise<ArrayBuffer | Resp
       signal.throwIfAborted();
       if (part.done) break;
       const next = size + part.value.byteLength;
-      if (next > ARCHIVE_MAX_ENVELOPE) return archiveFail(413);
+      if (next > limit) return archiveFail(413);
       if (next > buffer.length) return archiveFail(400);
       buffer.set(part.value, size);
       size = next;
@@ -254,6 +257,51 @@ export async function proxyArchiveUpload(
       const receipt = parseArchiveReceipt(await boundedJson(upstream), requestId);
       if (!receipt) return archiveFail(503);
       return Response.json(receipt, { headers: { "Cache-Control": "no-store" } });
+    } finally { await discard(upstream); }
+  } catch (error) {
+    return archiveFail(error instanceof Error && error.name === "TimeoutError" ? 504 : 503);
+  } finally {
+    if (admitted) archiveInFlight -= 1;
+  }
+}
+
+/** Read-only catalog. Search terms stay in the bounded body, never the URL. */
+export async function proxyArchiveList(
+  request: Request, env: Env, send: Fetcher = fetch,
+): Promise<Response> {
+  let admitted = false;
+  try {
+    const auth = credentials(request, env, true);
+    if (auth instanceof Response) return auth;
+    if (request.headers.has(COMPANY_HEADER)) return archiveFail(403);
+    if (request.headers.has(ARCHIVE_REQUEST_HEADER)) return archiveFail(400);
+    const site = request.headers.get(ARCHIVE_SITE_HEADER);
+    if (site !== null && !isUuid(site)) return archiveFail(400);
+    if (site !== null) auth.headers.set(ARCHIVE_SITE_HEADER, site);
+
+    if (archiveInFlight >= 2) return archiveFail(429);
+    archiveInFlight += 1;
+    admitted = true;
+    const check = await send(new URL("/archive/read-check", auth.service),
+      requestOptions(request, auth.headers, 10000));
+    try {
+      const code = archiveStatus(check, 204);
+      if (code !== 204) return archiveFail(code);
+    } finally { await discard(check); }
+
+    const body = await readArchiveEnvelope(request, CATALOG_MAX_BODY, 10000);
+    if (body instanceof Response) return body;
+    const headers = new Headers(auth.headers);
+    headers.set("Content-Type", "application/json");
+    const upstream = await send(new URL("/archive/list", auth.service), {
+      ...requestOptions(request, headers, 20000), body,
+    });
+    try {
+      const code = archiveStatus(upstream, 200);
+      if (code !== 200) return archiveFail(code);
+      const page = parseCatalogPage(await boundedJson(upstream, CATALOG_MAX_RESPONSE), site ?? undefined);
+      if (!page) return archiveFail(503);
+      return Response.json(page, { headers: { "Cache-Control": "no-store" } });
     } finally { await discard(upstream); }
   } catch (error) {
     return archiveFail(error instanceof Error && error.name === "TimeoutError" ? 504 : 503);

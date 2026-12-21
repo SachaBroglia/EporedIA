@@ -25,7 +25,7 @@ async function encodeFile(file: File): Promise<string> {
   return btoa(parts.join(""));
 }
 
-export default function ArchiveUpload({ locale }: { locale: Locale }) {
+export default function ArchiveUpload({ locale, onSaved }: { locale: Locale; onSaved?: () => void }) {
   const t = archiveLabels[locale];
   const access = useBusinessAccess();
   const [title, setTitle] = useState("");
@@ -100,6 +100,7 @@ export default function ArchiveUpload({ locale }: { locale: Locale }) {
         setResult("uncertain"); return;
       }
       setResult("success");
+      onSaved?.();
     } catch {
       if (!controller.signal.aborted) setResult("uncertain");
     } finally {
