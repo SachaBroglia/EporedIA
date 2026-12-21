@@ -11,7 +11,12 @@ from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
 from backend.app.archive.config import load_archive_store
-from backend.app.archive.http import archive_check, archive_upload
+from backend.app.archive.http import (
+    archive_check,
+    archive_list,
+    archive_read_check,
+    archive_upload,
+)
 from backend.app.archive.storage import ArchiveStore
 from backend.app.auth.admission import AuthAdmission, AuthOperation, RateLimited
 from backend.app.auth.http import (
@@ -94,9 +99,11 @@ def protect_business_api(
             "/business/check",
             "/archive/upload",
             "/archive/check",
+            "/archive/read-check",
+            "/archive/list",
         ):
             return _error(404)
-        if path in ("/archive/upload", "/archive/check") and archive_store is None:
+        if path.startswith("/archive/") and archive_store is None:
             return _error(404)
         if not _same_origin(request, origin):
             return _error(403)
@@ -128,6 +135,12 @@ def protect_business_api(
             return Response(status_code=204)
         if COMPANY in request.headers:
             return _error(403)
+        if path == "/archive/read-check":
+            with admission.reserve(AuthOperation.SESSION):
+                return await archive_read_check(request, engine, token, context)
+        if path == "/archive/list":
+            with admission.reserve(AuthOperation.BUSINESS):
+                return await archive_list(request, engine, token, context)
         if path == "/archive/check":
             with admission.reserve(AuthOperation.SESSION):
                 return await archive_check(request, engine, token, context)

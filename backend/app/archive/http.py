@@ -11,6 +11,12 @@ from sqlalchemy.engine import Engine
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
 
+from backend.app.archive.catalog import (
+    MAX_CATALOG_BODY,
+    CatalogQuery,
+    authorize_archive_read,
+    list_documents,
+)
 from backend.app.archive.ingress import (
     MAX_ENVELOPE_BYTES,
     UploadInputError,
@@ -53,7 +59,10 @@ def authorize_archive_upload(
                 raise PermissionError
 
 
-async def read_envelope(request: Request) -> bytearray:
+async def read_envelope(
+    request: Request, *, limit: int | None = None, timeout: int = 30
+) -> bytearray:
+    max_size = MAX_ENVELOPE_BYTES if limit is None else limit
     types = request.headers.getlist("content-type")
     if len(types) != 1 or types[0].lower() not in (
         "application/json",
@@ -69,13 +78,13 @@ async def read_envelope(request: Request) -> bytearray:
         if len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,10}", lengths[0]):
             raise UploadInputError(400)
         length = int(lengths[0])
-        if length > MAX_ENVELOPE_BYTES:
+        if length > max_size:
             raise UploadInputError(413)
     body = bytearray()
     try:
-        async with asyncio.timeout(30):
+        async with asyncio.timeout(timeout):
             async for chunk in request.stream():
-                if len(body) + len(chunk) > MAX_ENVELOPE_BYTES:
+                if len(body) + len(chunk) > max_size:
                     raise UploadInputError(413)
                 body.extend(chunk)
     except TimeoutError:
@@ -158,3 +167,33 @@ async def archive_upload(
             "state": "ready",
         }
     )
+
+
+async def archive_read_check(
+    request: Request, engine: Engine, token: str, context: UUID
+) -> Response:
+    try:
+        site = _optional_uuid(request, "x-eporedia-site")
+        await run_in_threadpool(authorize_archive_read, engine, token, context, site)
+    except UploadInputError as exc:
+        return JSONResponse({"error": "Archive input refused."}, status_code=exc.status)
+    return Response(status_code=204)
+
+
+async def archive_list(
+    request: Request, engine: Engine, token: str, context: UUID
+) -> Response:
+    try:
+        site = _optional_uuid(request, "x-eporedia-site")
+        await run_in_threadpool(authorize_archive_read, engine, token, context, site)
+        raw = await read_envelope(request, limit=MAX_CATALOG_BODY, timeout=10)
+        try:
+            query = CatalogQuery.from_json(raw)
+        except (ValueError, TypeError, RecursionError):
+            raise UploadInputError(400) from None
+        result = await run_in_threadpool(
+            list_documents, engine, token, context, site, query
+        )
+    except UploadInputError as exc:
+        return JSONResponse({"error": "Archive input refused."}, status_code=exc.status)
+    return JSONResponse(result)

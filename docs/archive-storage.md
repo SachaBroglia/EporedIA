@@ -259,3 +259,50 @@ Success is shown only for a ready receipt that matches the original request,
 company and file size. The archive is disabled unless the protected
 listener has its private storage and keys configured. Use synthetic data;
 listing, protected retrieval, scanning, recovery and retention are pending.
+
+## Phase 6.41D1 — Read-only document catalog
+
+The configured private business listener exposes two additional POST
+operations. `/archive/read-check` performs a bodyless authorization check;
+`/archive/list` repeats that check before reading search input and checks
+the live selected context and grant again inside the catalog transaction,
+before returning any results. Both require the existing HTTPS origin,
+session cookie and `X-Eporedia-Context`. The user must have `archive.read`
+but does not need `archive.upload`. An optional `X-Eporedia-Site` UUID limits
+the query to an authorized active site; without it a company-wide read
+grant is required. Neither endpoint accepts a caller-claimed company or
+user. Both are disabled if archive storage is not configured.
+
+Send a UTF-8 JSON object (maximum 4 KiB, 10-second input deadline) to
+`/archive/list`. Optional fields:
+
+- `search`: literal, case-insensitive substring of the document title or
+  latest ready filename, maximum 120 characters. SQL wildcard characters
+  are treated literally.
+- `category`: exact category code (e.g. `invoice`).
+- `date_from`, `date_to`: inclusive ISO dates, in chronological order.
+  A date filter excludes undated documents.
+- `limit`: integer from 1 to 50, default 25.
+- `before`: the previous page's `next_cursor`, or null for the first page.
+
+The catalog orders by document date descending, undated documents last,
+and document UUID descending as a stable tie breaker. It returns
+`company_id`, `documents` and `next_cursor` (null when no more rows).
+A document appears only if it has a ready version. The returned metadata
+describe its latest ready version; newer pending or failed versions do
+not displace it. The returned fields are document ID, title, category,
+document date, site ID, version ID/number, original filename, media type
+and byte size. Neither the file bytes nor its digest, storage path, key,
+creator identity or internal request ID are exposed. The operation
+uses the restricted runtime and row-level security, with a five-second
+SQL statement limit for the catalog transaction. It does not read or
+decrypt any archived object, and ready metadata are not proof that the
+object is still available or intact.
+
+Pagination is a fresh authorized query on every page, not a long-lived
+snapshot. Changing filters or the selected business context starts a
+new search. There is no global count across unauthorized records.
+The Next.js proxy and catalog view will be added next; no public
+search or download route is added here. Protected byte retrieval,
+integrity checks at retrieval, version-history UI, scanning, recovery
+and retention remain separate work.

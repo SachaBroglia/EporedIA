@@ -27,6 +27,7 @@ from pypdf import PdfWriter
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 
+from backend.app.archive import catalog as archive_catalog
 from backend.app.archive import http as archive_http
 from backend.app.archive.storage import (
     ArchiveIntegrityError,
@@ -3918,3 +3919,310 @@ def test_archive_check_is_unavailable_without_store(upload_lab):
     ) as client:
         assert client.post("/archive/check").status_code == 404
     assert upload_rows(lab) == ([], [])
+
+
+@pytest.fixture
+def catalog_http_lab(archive_case):
+    lab = archive_case
+    env = lab.env
+    with Session(env.owner) as s, s.begin():
+        for name in ("company", "second", "ivrea", "foreign"):
+            s.get(ArchiveVersion, lab.versions[name]).storage_state = "ready"
+        s.get(ArchiveDocument, lab.documents["ivrea"]).document_date = None
+        s.add(
+            ArchiveVersion(
+                company_id=env.ids.a,
+                document_id=lab.documents["company"],
+                created_by=env.ids.marta,
+                version_number=3,
+                original_filename="failed.pdf",
+                content_type="application/pdf",
+                byte_size=100,
+                sha256_digest=sha256(b"synthetic failed").digest(),
+                storage_state="failed",
+            )
+        )
+
+    class CatalogOnlyStore:
+        def put(self, *_args):
+            pytest.fail("Catalog must not write an encrypted object.")
+
+        def read(self, *_args):
+            pytest.fail("Catalog must not read an encrypted object.")
+
+    origin = "https://app.demo.invalid"
+    lab.token = login_as_marta(env)
+    with TestClient(
+        protect_business_api(
+            FastAPI(), env.runtime, origin, archive_store=CatalogOnlyStore()
+        ),
+        base_url=origin,
+    ) as client:
+        client.headers.update(
+            {"Origin": origin, "Cookie": f"{SESSION_COOKIE}={lab.token}"}
+        )
+        lab.client = client
+        yield lab
+
+
+def catalog_access(lab, *, role=None):
+    business_grant(lab.env, "archive.read", role=role)
+    lab.context = choose(lab.env, lab.token)
+
+
+def post_catalog(lab, body=None, headers=None):
+    return lab.client.post(
+        "/archive/list",
+        headers={"X-Eporedia-Context": str(lab.context), **(headers or {})},
+        json={} if body is None else body,
+    )
+
+
+def test_catalog_read_only_returns_latest_ready_metadata(catalog_http_lab):
+    lab = catalog_http_lab
+    catalog_access(lab)
+    check_headers = {"X-Eporedia-Context": str(lab.context)}
+    check = lab.client.post("/archive/read-check", headers=check_headers)
+    assert check.status_code == 204
+    assert check.headers["x-eporedia-protected"] == "1"
+    assert lab.client.post("/archive/check", headers=check_headers).status_code == 403
+    response = post_catalog(lab)
+    assert (
+        response.status_code == 200 and response.headers["cache-control"] == "no-store"
+    )
+    data = response.json()
+    assert set(data) == {"company_id", "documents", "next_cursor"}
+    assert data["company_id"] == str(lab.env.ids.a) and data["next_cursor"] is None
+    assert [row["document_id"] for row in data["documents"]] == [
+        str(lab.documents["company"]),
+        str(lab.documents["ivrea"]),
+    ]
+    first = data["documents"][0]
+    assert set(first) == {
+        "document_id",
+        "title",
+        "category",
+        "document_date",
+        "site_id",
+        "version_id",
+        "version_number",
+        "original_filename",
+        "content_type",
+        "byte_size",
+    }
+    assert first["version_id"] == str(lab.versions["second"])
+    assert first["version_number"] == 2 and first["original_filename"] == "revised.pdf"
+
+
+def test_catalog_site_scope_requires_explicit_same_company_site(catalog_http_lab):
+    lab = catalog_http_lab
+    catalog_access(lab, role=lab.env.ids.mover)
+    assert post_catalog(lab).status_code == 403
+    assert (
+        post_catalog(
+            lab, headers={"X-Eporedia-Site": str(lab.env.ids.turin)}
+        ).status_code
+        == 403
+    )
+    assert (
+        post_catalog(
+            lab, headers={"X-Eporedia-Site": str(lab.env.ids.pola)}
+        ).status_code
+        == 403
+    )
+    result = post_catalog(lab, headers={"X-Eporedia-Site": str(lab.env.ids.ivrea)})
+    assert result.status_code == 200
+    assert [row["document_id"] for row in result.json()["documents"]] == [
+        str(lab.documents["ivrea"])
+    ]
+
+
+def test_catalog_company_grant_can_filter_a_site(catalog_http_lab):
+    lab = catalog_http_lab
+    catalog_access(lab)
+    result = post_catalog(lab, headers={"X-Eporedia-Site": str(lab.env.ids.ivrea)})
+    assert result.status_code == 200
+    assert len(result.json()["documents"]) == 1
+    assert result.json()["documents"][0]["site_id"] == str(lab.env.ids.ivrea)
+
+
+def test_catalog_switch_does_not_expose_other_company(catalog_http_lab):
+    lab = catalog_http_lab
+    business_grant(lab.env, "archive.read", role=lab.env.ids.reviewer)
+    catalog_access(lab)
+    old = lab.context
+    lab.context = choose(lab.env, lab.token, lab.env.ids.b)
+    assert (
+        post_catalog(lab, headers={"X-Eporedia-Context": str(old)}).status_code == 403
+    )
+    result = post_catalog(lab)
+    assert result.status_code == 200
+    assert result.json()["company_id"] == str(lab.env.ids.b)
+    assert [row["document_id"] for row in result.json()["documents"]] == [
+        str(lab.documents["foreign"])
+    ]
+
+
+def test_catalog_keyset_paginates_tied_dates_and_null_dates(catalog_http_lab):
+    lab = catalog_http_lab
+    with Session(lab.env.owner) as s, s.begin():
+        s.get(ArchiveVersion, lab.versions["turin"]).storage_state = "ready"
+    catalog_access(lab)
+    remaining = {str(lab.documents[name]) for name in ("company", "ivrea", "turin")}
+    seen = []
+    cursor = None
+    for _ in range(3):
+        data = post_catalog(lab, {"limit": 1, "before": cursor}).json()
+        assert len(data["documents"]) == 1
+        identifier = data["documents"][0]["document_id"]
+        assert identifier in remaining
+        remaining.remove(identifier)
+        seen.append(identifier)
+        cursor = data["next_cursor"]
+    assert not remaining and cursor is None
+    assert seen[-1] == str(lab.documents["ivrea"])
+    assert seen[:2] == sorted(seen[:2], reverse=True)
+
+
+@pytest.mark.parametrize(
+    "filters,expected",
+    [
+        ({"search": "SYNTHETIC IVREA"}, ["ivrea"]),
+        ({"search": "revised.pdf"}, ["company"]),
+        ({"search": "synthetic.pdf"}, ["ivrea"]),
+        ({"search": "%"}, []),
+        ({"search": "_"}, []),
+        ({"search": "failed.pdf"}, []),
+        ({"search": "foreign"}, []),
+        ({"category": "contract"}, []),
+        (
+            {"category": "invoice", "date_from": "2020-01-01", "date_to": "2020-01-01"},
+            ["company"],
+        ),
+        ({"date_from": "2021-01-01"}, []),
+    ],
+)
+def test_catalog_filters_are_literal_and_company_scoped(
+    catalog_http_lab, filters, expected
+):
+    lab = catalog_http_lab
+    catalog_access(lab)
+    response = post_catalog(lab, filters)
+    assert response.status_code == 200
+    assert [row["document_id"] for row in response.json()["documents"]] == [
+        str(lab.documents[name]) for name in expected
+    ]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"company_id": "forged"},
+        {"search": "x" * 121},
+        {"search": "line\nbreak"},
+        {"category": "in valid"},
+        {"limit": True},
+        {"limit": 51},
+        {"date_from": "2020-01-02", "date_to": "2020-01-01"},
+        {"date_from": "2020-99-99"},
+        {"before": {"date": None, "id": "invalid"}},
+    ],
+)
+def test_catalog_refuses_malformed_filters(catalog_http_lab, body):
+    lab = catalog_http_lab
+    catalog_access(lab)
+    response = post_catalog(lab, body)
+    assert response.status_code == 400
+    assert set(response.json()) == {"error"}
+
+
+def test_catalog_checks_permission_before_reading_any_search(
+    catalog_http_lab, monkeypatch
+):
+    lab = catalog_http_lab
+    business_grant(lab.env, "archive.upload")
+    lab.context = choose(lab.env, lab.token)
+
+    async def forbidden(*_args, **_kwargs):
+        pytest.fail("Unauthorized catalog input was read.")
+
+    monkeypatch.setattr(archive_http, "read_envelope", forbidden)
+    assert post_catalog(lab).status_code == 403
+    assert (
+        lab.client.post(
+            "/archive/read-check", headers={"X-Eporedia-Context": str(lab.context)}
+        ).status_code
+        == 403
+    )
+
+
+def test_catalog_rechecks_revoked_session_after_reading_search(
+    catalog_http_lab, monkeypatch
+):
+    lab = catalog_http_lab
+    catalog_access(lab)
+    original = archive_http.read_envelope
+
+    async def read_then_revoke(request, **options):
+        body = await original(request, **options)
+        assert revoke_session(lab.env.runtime, lab.token)
+        return body
+
+    monkeypatch.setattr(archive_http, "read_envelope", read_then_revoke)
+    assert post_catalog(lab).status_code == 401
+
+
+def test_catalog_search_body_limit_and_duplicate_fields(catalog_http_lab):
+    lab = catalog_http_lab
+    catalog_access(lab)
+    headers = {
+        "X-Eporedia-Context": str(lab.context),
+        "Content-Type": "application/json",
+    }
+    response = lab.client.post(
+        "/archive/list", headers=headers, content=iter([b"a" * 2048, b"b" * 2049])
+    )
+    assert response.status_code == 413
+    response = lab.client.post(
+        "/archive/list", headers=headers, content=b'{"search":"one","search":"two"}'
+    )
+    assert response.status_code == 400
+
+
+def test_catalog_routes_disabled_without_archive(archive_case):
+    env = archive_case.env
+    with TestClient(
+        protect_business_api(FastAPI(), env.runtime, "https://app.demo.invalid"),
+        base_url="https://app.demo.invalid",
+    ) as client:
+        assert client.post("/archive/list", json={}).status_code == 404
+        assert client.post("/archive/read-check").status_code == 404
+
+
+def test_catalog_discards_results_if_grant_changes_during_query(
+    catalog_http_lab, monkeypatch
+):
+    lab = catalog_http_lab
+    catalog_access(lab)
+    original = archive_catalog._selected
+    calls = 0
+
+    def selected(session, digest, context):
+        nonlocal calls
+        calls += 1
+        # The third decision occurs after reading the actual authorized page.
+        if calls == 3:
+            with lab.env.owner.begin() as conn:
+                conn.execute(
+                    sa.delete(RolePermission).where(
+                        RolePermission.role_id == lab.env.ids.reader,
+                        RolePermission.permission_code == "archive.read",
+                    )
+                )
+        return original(session, digest, context)
+
+    monkeypatch.setattr(archive_catalog, "_selected", selected)
+    response = post_catalog(lab)
+    assert calls == 3
+    assert response.status_code == 403
+    assert set(response.json()) == {"error"}

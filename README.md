@@ -1019,6 +1019,7 @@ German and Portuguese.
 - [x] Transactional archive upload workflow with authorization, verification and idempotent recovery
 - [x] Protected archive upload API with bounded file validation and secure key configuration
 - [x] Multilingual archive upload interface and authenticated browser proxy
+- [x] Read-only archive catalog with scoped access, search, filters and pagination
 - [x] Disposable Keycloak integration environment
 - [x] Full-stack authentication validation with HTTPS, PostgreSQL and Chromium
 - [x] Session-bound company selection and protected business API listener
