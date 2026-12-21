@@ -640,7 +640,8 @@ python -m pytest -v
 | Authentication admission control | 14 |
 | Authentication maintenance | 6 |
 | Encrypted archive storage | 44 |
-| Total | 501 |
+| Archive configuration | 10 |
+| Total | 511 |
 
 Tests cover:
 
@@ -1014,6 +1015,7 @@ German and Portuguese.
 - [x] Persistent document catalog, version history and tenant-scoped archive permissions
 - [x] Encrypted local document storage with integrity verification and key rotation
 - [x] Transactional archive upload workflow with authorization, verification and idempotent recovery
+- [x] Protected archive upload API with bounded file validation and secure key configuration
 - [x] Disposable Keycloak integration environment
 - [x] Full-stack authentication validation with HTTPS, PostgreSQL and Chromium
 - [x] Session-bound company selection and protected business API listener

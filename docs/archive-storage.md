@@ -164,3 +164,64 @@ also no external content download, AI indexing, production audit stream,
 quota enforcement or category/document ACL yet. The user must have
 appropriate archive access before using the future interface with real
 data.
+
+## Phase 6.41B3 — Private upload ingress
+
+The **protected business listener only** now accepts `POST /archive/upload`
+when an archive store is explicitly configured. The original prototype
+listener and public browser proxy do not expose this operation. Existing
+temporary document analysis remains independent of the persistent archive.
+
+- Use the existing HTTPS origin and session cookie, the exact selected
+  `X-Eporedia-Context` UUID and a new `X-Eporedia-Request` UUID for each
+  logical upload. Optional `X-Eporedia-Site` specifies the actual site scope.
+  Do not send a company or user identifier; the verified session determines
+  company and identity. The runtime checks both archive permissions before
+  reading the body, even for site-scoped access. The workflow rechecks
+  authorization at reservation and confirmation.
+- Use `Content-Type: application/json` (UTF-8). The JSON object contains
+  `title`, `category`, `original_filename`, `content_type`, `content`
+  (standard padded base64) and optional ISO `document_date`. Reject
+  duplicate and unknown fields. No file names or document content in URLs
+  or headers. The server caps decoded bytes at 10 MiB and the entire
+  envelope at the corresponding base64 length plus 16 KiB, including
+  requests without Content-Length. A 30-second body deadline and the
+  existing two-in-flight per-process business admission limit bound ingress.
+- PDF, JPEG and PNG extensions and format checks must agree. A separate
+  short-lived process checks PDF structure (unencrypted, 1–200 pages)
+  or verifies and decodes a single image (at most 20 million pixels).
+  It has bounded memory, CPU and wall time, and discards parser output.
+  The original validated bytes are encrypted without a plaintext multipart
+  spool. Format checks are not antivirus, content disarm or an OS sandbox.
+  No OCR, preview, AI processing or download is initiated at upload.
+- A successful response contains the confirmed document, version, company
+  and request IDs, byte size and `ready` state. An exact authorized retry
+  returns the same receipt. Errors are generic and non-cacheable; the
+  browser must not retry a request automatically after switching companies.
+
+### Configuration (private development deployment)
+
+Two environment variables must both be absent (archive disabled) or point
+to pre-provisioned absolute paths:
+
+- `EPOREDIA_ARCHIVE_ROOT`: existing object directory, owner service account,
+  mode 0700, outside repository and web root.
+- `EPOREDIA_ARCHIVE_KEY_FILE`: separate regular file owned by the service
+  account, mode 0600, outside the object store and the repository. Use a
+  trusted private parent directory. The file is not a symlink or hard link.
+
+The secret JSON file contains exactly `active_key` (canonical UUID) and
+`keys` (object mapping canonical UUIDs to standard padded base64-encoded
+32-byte randomly generated AES keys). Provision secrets separately from
+application source, deliver them via the deployment's secret management,
+and retain historical keys to read historical objects. Do not copy real
+keys into terminal output, Git, screenshots or chat. Invalid or partial
+configuration fails startup; it does not generate replacement keys or
+fall back to plaintext. Backup and restore of both catalog and ciphertext,
+plus independently protected recovery keys, must be designed and tested
+before production. The automated lab uses disposable synthetic keys.
+
+The endpoint is not yet a user-facing upload feature. Security review,
+isolated malware scanning, ingress limits across workers, disk quotas,
+reconciliation, auditing, a protected read API, backup/restore drills
+and legal retention procedures remain pending. Use synthetic data only.

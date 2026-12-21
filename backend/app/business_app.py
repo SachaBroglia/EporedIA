@@ -10,6 +10,9 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
+from backend.app.archive.config import load_archive_store
+from backend.app.archive.http import archive_upload
+from backend.app.archive.storage import ArchiveStore
 from backend.app.auth.admission import AuthAdmission, AuthOperation, RateLimited
 from backend.app.auth.http import (
     SESSION_COOKIE,
@@ -48,7 +51,13 @@ def _error(status: int) -> JSONResponse:
     return JSONResponse({"error": "Business request refused."}, status_code=status)
 
 
-def protect_business_api(api: FastAPI, engine: Engine, origin: str) -> FastAPI:
+def protect_business_api(
+    api: FastAPI,
+    engine: Engine,
+    origin: str,
+    *,
+    archive_store: ArchiveStore | None = None,
+) -> FastAPI:
     """Only serve the listed non-streaming operations through this listener."""
     host, port = _https_origin(origin)
     if origin != "https://" + host + ("" if port == 443 else f":{port}"):
@@ -83,7 +92,10 @@ def protect_business_api(api: FastAPI, engine: Engine, origin: str) -> FastAPI:
             "/business/companies",
             "/business/select",
             "/business/check",
+            "/archive/upload",
         ):
+            return _error(404)
+        if path == "/archive/upload" and archive_store is None:
             return _error(404)
         if not _same_origin(request, origin):
             return _error(403)
@@ -115,6 +127,11 @@ def protect_business_api(api: FastAPI, engine: Engine, origin: str) -> FastAPI:
             return Response(status_code=204)
         if COMPANY in request.headers:
             return _error(403)
+        if path == "/archive/upload":
+            with admission.reserve(AuthOperation.BUSINESS):
+                return await archive_upload(
+                    request, engine, archive_store, token, context
+                )
         # Admission runs before the inner app reads JSON or multipart input.
         with admission.reserve(AuthOperation.BUSINESS):
             decision = await run_in_threadpool(authorize, engine, token, context, path)
@@ -168,5 +185,8 @@ def create_business_app() -> FastAPI:
     from backend.app.main import app
 
     return protect_business_api(
-        app, runtime_engine(), os.getenv("EPOREDIA_AUTH_PUBLIC_ORIGIN", "")
+        app,
+        runtime_engine(),
+        os.getenv("EPOREDIA_AUTH_PUBLIC_ORIGIN", ""),
+        archive_store=load_archive_store(os.environ),
     )

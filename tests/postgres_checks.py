@@ -1,11 +1,12 @@
 """Opt-in integration suite. Run python -m pytest -q tests/postgres_checks.py."""
 
 import time
-from base64 import urlsafe_b64encode
+from base64 import b64encode, urlsafe_b64encode
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import date, timedelta
 from hashlib import sha256
+from io import BytesIO
 from pathlib import Path
 from threading import Barrier
 from types import SimpleNamespace
@@ -21,9 +22,12 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
+from PIL import Image
+from pypdf import PdfWriter
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 
+from backend.app.archive import http as archive_http
 from backend.app.archive.storage import (
     ArchiveIntegrityError,
     ArchiveNotFound,
@@ -3607,3 +3611,260 @@ def test_archive_write_metadata_disagreement_is_not_confirmed(upload_lab):
     assert upload_rows(lab)[1][0].storage_state == "pending"
     run_upload(lab)
     assert upload_rows(lab)[1][0].storage_state == "ready"
+
+
+def archive_payload(media="application/pdf"):
+    stream = BytesIO()
+    if media == "application/pdf":
+        writer = PdfWriter()
+        writer.add_blank_page(100, 100)
+        writer.write(stream)
+        filename = "synthetic.pdf"
+    else:
+        fmt = "PNG" if media == "image/png" else "JPEG"
+        Image.new("RGB", (16, 16)).save(stream, fmt)
+        filename = "synthetic." + fmt.lower()
+    return {
+        "title": "Synthetic document",
+        "category": "invoice",
+        "original_filename": filename,
+        "document_date": "2020-03-10",
+        "content_type": media,
+        "content": b64encode(stream.getvalue()).decode("ascii"),
+    }
+
+
+@pytest.fixture
+def archive_http_lab(upload_lab):
+    lab = upload_lab
+    origin = "https://app.demo.invalid"
+    api = FastAPI()
+
+    @api.post("/archive/upload")
+    def unguarded():
+        pytest.fail("Archive must not dispatch to the prototype.")
+
+    with TestClient(
+        protect_business_api(api, lab.env.runtime, origin, archive_store=lab.store),
+        base_url=origin,
+    ) as client:
+        client.headers.update(
+            {
+                "Origin": origin,
+                "Cookie": f"{SESSION_COOKIE}={lab.token}",
+                "X-Eporedia-Request": str(lab.request_id),
+            }
+        )
+        lab.client = client
+        yield lab
+
+
+def post_archive(lab, *, body=None, headers=None, **options):
+    return lab.client.post(
+        "/archive/upload",
+        headers={"X-Eporedia-Context": str(lab.context), **(headers or {})},
+        json=archive_payload() if body is None else body,
+        **options,
+    )
+
+
+@pytest.mark.parametrize("media", ["application/pdf", "image/png", "image/jpeg"])
+def test_archive_http_valid_formats_and_exact_retry(archive_http_lab, media):
+    lab = archive_http_lab
+    upload_access(lab)
+    payload = archive_payload(media)
+    response = post_archive(lab, body=payload)
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    assert response.headers["x-eporedia-protected"] == "1"
+    result = response.json()
+    assert set(result) == {
+        "document_id",
+        "version_id",
+        "company_id",
+        "request_id",
+        "state",
+        "byte_size",
+    }
+    assert result["state"] == "ready" and result["company_id"] == str(lab.env.ids.a)
+    documents, versions = upload_rows(lab)
+    assert len(documents) == len(versions) == 1
+    assert str(versions[0].id) == result["version_id"]
+    assert versions[0].storage_state == "ready"
+    assert post_archive(lab, body=payload).json() == result
+    assert post_archive(lab, body={**payload, "title": "Changed"}).status_code == 403
+    assert len(upload_rows(lab)[0]) == 1
+
+
+@pytest.mark.parametrize(
+    "case,status",
+    [
+        ("anonymous", 401),
+        ("origin", 403),
+        ("stale", 403),
+        ("foreign_site", 403),
+        ("company_override", 403),
+        ("revoked", 401),
+        ("no_grants", 403),
+        ("bad_request_id", 400),
+    ],
+)
+def test_archive_http_denies_before_body(archive_http_lab, monkeypatch, case, status):
+    lab = archive_http_lab
+    if case == "no_grants":
+        lab.context = choose(lab.env, lab.token)
+    else:
+        upload_access(lab)
+    headers = {}
+    if case == "anonymous":
+        del lab.client.headers["cookie"]
+    elif case == "origin":
+        headers["Origin"] = "https://other.demo.invalid"
+    elif case == "stale":
+        lab.context = uuid4()
+    elif case == "foreign_site":
+        headers["X-Eporedia-Site"] = str(lab.env.ids.pola)
+    elif case == "company_override":
+        headers["X-Eporedia-Company"] = str(lab.env.ids.b)
+    elif case == "revoked":
+        assert revoke_session(lab.env.runtime, lab.token)
+    elif case == "bad_request_id":
+        headers["X-Eporedia-Request"] = "invalid"
+
+    async def forbidden(_request):
+        pytest.fail("An unauthorized request read the upload body.")
+
+    monkeypatch.setattr(archive_http, "read_envelope", forbidden)
+    assert post_archive(lab, headers=headers).status_code == status
+    assert upload_rows(lab) == ([], [])
+    assert list(lab.root.iterdir()) == []
+
+
+def test_archive_http_scope_matches_site(archive_http_lab):
+    lab = archive_http_lab
+    business_grant(lab.env, "archive.read")
+    business_grant(lab.env, "archive.upload", role=lab.env.ids.mover)
+    lab.context = choose(lab.env, lab.token)
+    assert post_archive(lab).status_code == 403
+    assert (
+        post_archive(
+            lab, headers={"X-Eporedia-Site": str(lab.env.ids.turin)}
+        ).status_code
+        == 403
+    )
+    assert (
+        post_archive(
+            lab, headers={"X-Eporedia-Site": str(lab.env.ids.ivrea)}
+        ).status_code
+        == 200
+    )
+    assert upload_rows(lab)[0][0].site_id == lab.env.ids.ivrea
+
+
+@pytest.mark.parametrize(
+    "changes,status",
+    [
+        ({"content": "not-base64"}, 400),
+        ({"content": ""}, 400),
+        ({"original_filename": "../synthetic.pdf"}, 400),
+        ({"content_type": "text/plain"}, 415),
+        ({"original_filename": "synthetic.jpg"}, 415),
+        ({"document_date": "2020-99-99"}, 400),
+        ({"document_date": [2020, 3, 10]}, 400),
+        ({"document_date": {"year": 2020}}, 400),
+        ({"company_id": "forged"}, 400),
+        ({"site_id": "forged"}, 400),
+        ({"content": b64encode(b"%PDF-1.7\nFake\n%%EOF").decode()}, 422),
+        (
+            {
+                "content_type": "image/png",
+                "original_filename": "fake.png",
+                "content": b64encode(b"\x89PNG\r\n\x1a\ninvalid").decode(),
+            },
+            422,
+        ),
+    ],
+)
+def test_archive_http_refuses_malformed_input(archive_http_lab, changes, status):
+    lab = archive_http_lab
+    upload_access(lab)
+    response = post_archive(lab, body={**archive_payload(), **changes})
+    assert response.status_code == status
+    assert set(response.json()) == {"error"}
+    assert upload_rows(lab) == ([], [])
+
+
+def test_archive_http_enforces_wire_limit_even_without_length(
+    archive_http_lab, monkeypatch
+):
+    lab = archive_http_lab
+    upload_access(lab)
+    monkeypatch.setattr(archive_http, "MAX_ENVELOPE_BYTES", 16)
+    headers = {
+        "X-Eporedia-Context": str(lab.context),
+        "Content-Type": "application/json",
+    }
+    assert (
+        lab.client.post(
+            "/archive/upload", headers={**headers, "Content-Length": "17"}, content=b""
+        ).status_code
+        == 413
+    )
+    assert (
+        lab.client.post(
+            "/archive/upload", headers=headers, content=iter([b"a" * 10, b"b" * 10])
+        ).status_code
+        == 413
+    )
+    assert upload_rows(lab) == ([], [])
+
+
+def test_archive_http_refuses_duplicate_json_and_encoding(archive_http_lab):
+    lab = archive_http_lab
+    upload_access(lab)
+    headers = {
+        "X-Eporedia-Context": str(lab.context),
+        "Content-Type": "application/json",
+    }
+    assert (
+        lab.client.post(
+            "/archive/upload", headers=headers, content=b'{"title":"one","title":"two"}'
+        ).status_code
+        == 400
+    )
+    assert (
+        lab.client.post(
+            "/archive/upload",
+            headers={**headers, "Content-Encoding": "gzip"},
+            content=b"",
+        ).status_code
+        == 415
+    )
+    assert upload_rows(lab) == ([], [])
+
+
+def test_archive_http_is_disabled_without_store(upload_lab):
+    lab = upload_lab
+    with TestClient(
+        protect_business_api(FastAPI(), lab.env.runtime, "https://app.demo.invalid"),
+        base_url="https://app.demo.invalid",
+    ) as client:
+        assert client.post("/archive/upload", json={}).status_code == 404
+    assert upload_rows(lab) == ([], [])
+
+
+def test_archive_http_rechecks_revoked_access_after_format_check(
+    archive_http_lab, monkeypatch
+):
+    lab = archive_http_lab
+    upload_access(lab)
+    original = archive_http.inspect_content
+
+    def inspect_then_revoke(media, content):
+        original(media, content)
+        assert revoke_session(lab.env.runtime, lab.token)
+
+    monkeypatch.setattr(archive_http, "inspect_content", inspect_then_revoke)
+    assert post_archive(lab).status_code == 401
+    assert upload_rows(lab) == ([], [])
+    assert list(lab.root.iterdir()) == []
