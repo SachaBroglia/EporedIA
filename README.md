@@ -639,7 +639,8 @@ python -m pytest -v
 | Authentication HTTP and cookie security | 64 |
 | Authentication admission control | 14 |
 | Authentication maintenance | 6 |
-| Total | 457 |
+| Encrypted archive storage | 44 |
+| Total | 501 |
 
 Tests cover:
 
@@ -1011,6 +1012,7 @@ German and Portuguese.
 - [x] Multilingual account interface and frontend authentication proxy
 - [x] Shared company selector and permission-aware dashboard and navigation
 - [x] Persistent document catalog, version history and tenant-scoped archive permissions
+- [x] Encrypted local document storage with integrity verification and key rotation
 - [x] Disposable Keycloak integration environment
 - [x] Full-stack authentication validation with HTTPS, PostgreSQL and Chromium
 - [x] Session-bound company selection and protected business API listener

@@ -370,3 +370,7 @@ storage can work over an internal network; a cloud provider is an optional
 deployment choice. This catalog is not itself a backup, encrypted vault,
 legally compliant long-term preservation service or production deployment.
 Use synthetic data until storage and access workflows are validated.
+
+The separate [encrypted archive storage adapter](archive-storage.md)
+provides the file-object contract for the next write workflow. Its first
+implementation does not yet update catalog rows or mark versions ready.
