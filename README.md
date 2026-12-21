@@ -691,8 +691,10 @@ and jsdom to validate user interface behavior.
 | Account panel | 10 |
 | Authentication proxy | 25 |
 | Business proxy | 14 |
-| Company workspace | 20 |
-| Total | 141 |
+| Company workspace | 26 |
+| Archive proxy | 11 |
+| Archive upload interface | 7 |
+| Total | 165 |
 
 Run the frontend tests from the repository root.
 
@@ -1016,6 +1018,7 @@ German and Portuguese.
 - [x] Encrypted local document storage with integrity verification and key rotation
 - [x] Transactional archive upload workflow with authorization, verification and idempotent recovery
 - [x] Protected archive upload API with bounded file validation and secure key configuration
+- [x] Multilingual archive upload interface and authenticated browser proxy
 - [x] Disposable Keycloak integration environment
 - [x] Full-stack authentication validation with HTTPS, PostgreSQL and Chromium
 - [x] Session-bound company selection and protected business API listener

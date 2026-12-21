@@ -55,7 +55,8 @@ const WorkspaceContext = createContext<WorkspaceState | null>(null);
 export function useModuleAccess() {
   const workspace = useContext(WorkspaceContext);
   return (module: BusinessModule) =>
-    workspace?.demo === true || allowedModule(workspace?.active?.permissions ?? [], module);
+    (workspace?.demo === true && module !== "archive") ||
+    allowedModule(workspace?.active?.permissions ?? [], module);
 }
 
 function Workspace({ children }: { children: ReactNode }) {
@@ -238,8 +239,10 @@ export default function BusinessGate({ locale, children }: {
   const workspace = useContext(WorkspaceContext);
   const canAccess = useModuleAccess();
   const activeModule = path === `/${locale}/assistant` ? "assistant" :
-    path === `/${locale}/documents` ? "documents" : null;
-  if (!activeModule || workspace?.demo) return <>{children}</>;
+    path === `/${locale}/documents` ? "documents" :
+    path === `/${locale}/archive` ? "archive" : null;
+  if (!activeModule || (workspace?.demo && activeModule !== "archive")) return <>{children}</>;
+  if (workspace?.demo) return <p role="status">{labels[locale].moduleDenied}</p>;
   const active = workspace?.active;
   if (!active || !workspace) return null;
   if (!canAccess(activeModule)) return (
@@ -248,7 +251,7 @@ export default function BusinessGate({ locale, children }: {
     </p>
   );
   return <BusinessAccess.Provider key={path + active.context}
-    value={{ context: active.context, denied: workspace.denied }}>
+    value={{ context: active.context, companyId: active.id, denied: workspace.denied }}>
     {children}
   </BusinessAccess.Provider>;
 }

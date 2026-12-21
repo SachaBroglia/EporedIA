@@ -1,4 +1,5 @@
 import OverviewModules from "@/components/overview-modules";
+import { archiveLabels } from "@/components/archive-labels";
 import { notFound } from "next/navigation";
 
 import { getDictionary, isLocale } from "@/i18n";
@@ -30,6 +31,12 @@ export default async function OverviewPage({
       title: dictionary.navigation.documents,
       description: dictionary.dashboard.documentsDescription,
       href: `/${locale}/documents`,
+    },
+    {
+      id: "archive" as const,
+      title: archiveLabels[locale].title,
+      description: archiveLabels[locale].description,
+      href: `/${locale}/archive`,
     },
   ];
 

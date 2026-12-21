@@ -225,3 +225,37 @@ The endpoint is not yet a user-facing upload feature. Security review,
 isolated malware scanning, ingress limits across workers, disk quotas,
 reconciliation, auditing, a protected read API, backup/restore drills
 and legal retention procedures remain pending. Use synthetic data only.
+
+## Phase 6.41C — Authenticated archive upload interface
+
+The private listener accepts a bodyless `POST /archive/check`, using the
+same verified context and optional site scope as the upload. A successful
+204 is an early check only: the upload still independently authorizes
+before reading and at reservation and confirmation.
+
+Next.js exposes `POST /api/archive/upload` through the same-origin
+protected business proxy, never through the synthetic demo or the
+prototype backend. The proxy uses a fixed loopback destination, forwards
+only the session cookie and explicitly permitted headers, checks the
+archive permission before reading input, and imposes the same wire-size
+limit, a 30-second input deadline and two concurrent upload slots per
+process. It validates the marked upstream receipt and never forwards
+upstream exception details or cookies. Distributed admission and production
+ingress limits are still required.
+
+The localized archive page currently supports company-wide upload
+permissions only: both `archive.read` and `archive.upload` are required for
+the navigation entry, dashboard card and direct page. Site-scoped uploads
+remain supported by the private API but have no site selector in this
+initial interface. Changing company, logging out or losing access
+unmounts the old form and aborts in-flight browser requests. An aborted
+browser request may nevertheless already have committed on the backend.
+No automatic retry, local browser storage, or offline upload queue is used.
+
+The form locks one logical upload after submission; an uncertain result
+permits an explicit retry with the same request ID, metadata and file.
+Starting a different upload after an uncertain result requires confirmation.
+Success is shown only for a ready receipt that matches the original request,
+company and file size. The archive is disabled unless the protected
+listener has its private storage and keys configured. Use synthetic data;
+listing, protected retrieval, scanning, recovery and retention are pending.

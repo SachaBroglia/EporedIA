@@ -6,7 +6,7 @@ from uuid import UUID
 
 import sqlalchemy as sa
 from fastapi import Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from sqlalchemy.engine import Engine
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
@@ -114,6 +114,21 @@ def _save(engine, store, token, context, request_id, site, raw):
         metadata=metadata,
         content=content,
     )
+
+
+async def archive_check(
+    request: Request,
+    engine: Engine,
+    token: str,
+    context: UUID,
+) -> Response:
+    """Check the original context and site without reading a request body."""
+    try:
+        site = _optional_uuid(request, "x-eporedia-site")
+        await run_in_threadpool(authorize_archive_upload, engine, token, context, site)
+    except UploadInputError as exc:
+        return JSONResponse({"error": "Archive input refused."}, status_code=exc.status)
+    return Response(status_code=204)
 
 
 async def archive_upload(

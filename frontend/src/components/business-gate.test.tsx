@@ -53,6 +53,7 @@ describe.each(["it", "en"] as const)("Company workspace (%s)", (locale) => {
     return <>
       {canAccess("assistant") && <a href={`/${locale}/assistant`}>Assistant menu</a>}
       {canAccess("documents") && <a href={`/${locale}/documents`}>Documents menu</a>}
+      {canAccess("archive") && <a href={`/${locale}/archive`}>Archive menu</a>}
     </>;
   }
 
@@ -158,6 +159,29 @@ describe.each(["it", "en"] as const)("Company workspace (%s)", (locale) => {
     </BusinessProvider>);
     await screen.findByText("Assistant card");
     expect(screen.queryByText("Documents card")).toBeNull();
+  });
+
+  it("allows archive navigation only with both company-wide archive grants", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(list(a, old, ["archive.read", "archive.upload"])));
+    mount(false, "archive");
+    await screen.findByText("Archive menu");
+    expect(screen.getByRole("textbox", { name: "Draft" })).toBeTruthy();
+    expect(screen.queryByText("Documents menu")).toBeNull();
+  });
+
+  it("blocks direct archive navigation when archive upload is missing", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(list(a, old, ["archive.read"])));
+    mount(false, "archive");
+    await screen.findByText(t.moduleDenied);
+    expect(screen.queryByText("Archive menu")).toBeNull();
+    expect(screen.queryByRole("textbox")).toBeNull();
+  });
+
+  it("never exposes persistent archive in synthetic demo mode", () => {
+    mount(true, "archive");
+    expect(screen.getByText(t.moduleDenied)).toBeTruthy();
+    expect(screen.queryByText("Archive menu")).toBeNull();
+    expect(screen.queryByRole("textbox")).toBeNull();
   });
 
   it("keeps the existing synthetic workspace in explicit demo mode", () => {

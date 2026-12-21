@@ -57,7 +57,7 @@ defaults to http://127.0.0.1:8000.
 
 ## Automated Testing
 
-The frontend includes 141 automated Vitest tests and 22 browser tests.
+The frontend includes 165 automated Vitest tests and 22 browser tests.
 
 | Area | Tests |
 |---|---:|
@@ -66,8 +66,10 @@ The frontend includes 141 automated Vitest tests and 22 browser tests.
 | Account panel | 10 |
 | Authentication proxy | 25 |
 | Business proxy | 14 |
-| Company workspace | 20 |
-| Total | 141 |
+| Company workspace | 26 |
+| Archive proxy | 11 |
+| Archive upload interface | 7 |
+| Total | 165 |
 
 Tests cover both Italian and English interfaces.
 

@@ -13,6 +13,7 @@ import {
 } from "@/i18n";
 
 import { CompanySelector, useModuleAccess } from "./business-gate";
+import { archiveLabels } from "./archive-labels";
 
 type AppShellProps = {
   locale: Locale;
@@ -42,6 +43,10 @@ export default function AppShell({
     ...(canAccess("documents") ? [{
       label: dictionary.navigation.documents,
       href: `/${locale}/documents`,
+    }] : []),
+    ...(canAccess("archive") ? [{
+      label: archiveLabels[locale].title,
+      href: `/${locale}/archive`,
     }] : []),
     {
       label: "Account",

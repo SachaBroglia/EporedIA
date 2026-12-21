@@ -1,7 +1,8 @@
 /** Server-only transport primitives. Call only from server components/routes. */
 import {
   COMPANY_HEADER, CONTEXT_HEADER, PROTECTED_HEADER, SESSION_COOKIE,
-  isUuid, parseCompanies, parseContext,
+  ARCHIVE_MAX_ENVELOPE, ARCHIVE_REQUEST_HEADER, ARCHIVE_SITE_HEADER,
+  isUuid, parseArchiveReceipt, parseCompanies, parseContext,
 } from "./business-contract";
 
 type Env = Record<string, string | undefined>;
@@ -146,5 +147,117 @@ export async function prepareBusiness(request: Request, path: Work, env: Env, se
     } };
   } catch (error) {
     return fail(error instanceof Error && error.name === "TimeoutError" ? 504 : 503);
+  }
+}
+
+// Archive traffic never uses synthetic-demo or the original prototype service.
+const archiveErrors: Record<number, string> = {
+  400: "INVALID_REQUEST", 401: "AUTHENTICATION_REQUIRED",
+  403: "BUSINESS_ACCESS_DENIED", 408: "REQUEST_TIMEOUT",
+  413: "UPLOAD_TOO_LARGE", 415: "UNSUPPORTED_FORMAT",
+  422: "INVALID_DOCUMENT", 429: "TOO_MANY_REQUESTS",
+  503: "ARCHIVE_UNAVAILABLE", 504: "REQUEST_TIMEOUT",
+};
+
+function archiveFail(code: number): Response {
+  const status = Object.hasOwn(archiveErrors, code) ? code : 503;
+  return Response.json({ error: archiveErrors[status] }, {
+    status, headers: { "Cache-Control": "no-store" },
+  });
+}
+
+function archiveStatus(response: Response, expected: number): number {
+  if (response.headers.get(PROTECTED_HEADER) !== "1" ||
+      response.headers.has("set-cookie") || response.headers.has("location")) return 503;
+  if (response.status === expected) return expected;
+  return Object.hasOwn(archiveErrors, response.status) ? response.status : 503;
+}
+
+async function readArchiveEnvelope(request: Request): Promise<ArrayBuffer | Response> {
+  const type = request.headers.get("content-type")?.toLowerCase();
+  if (type !== "application/json" && type !== "application/json; charset=utf-8") return archiveFail(415);
+  const encoding = request.headers.get("content-encoding");
+  if (encoding !== null && encoding !== "identity") return archiveFail(415);
+  const header = request.headers.get("content-length");
+  if (header !== null && !/^[0-9]{1,10}$/.test(header)) return archiveFail(400);
+  const declared = header === null ? null : Number(header);
+  if (declared !== null && declared > ARCHIVE_MAX_ENVELOPE) return archiveFail(413);
+  if (!request.body) return archiveFail(400);
+
+  // The slot cap limits concurrent allocations; count bytes even for chunked input.
+  const buffer = new Uint8Array(declared ?? ARCHIVE_MAX_ENVELOPE);
+  const reader = request.body.getReader();
+  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(30000)]);
+  const cancel = () => { void reader.cancel().catch(() => undefined); };
+  signal.addEventListener("abort", cancel, { once: true });
+  let size = 0;
+  try {
+    for (;;) {
+      signal.throwIfAborted();
+      const part = await reader.read();
+      signal.throwIfAborted();
+      if (part.done) break;
+      const next = size + part.value.byteLength;
+      if (next > ARCHIVE_MAX_ENVELOPE) return archiveFail(413);
+      if (next > buffer.length) return archiveFail(400);
+      buffer.set(part.value, size);
+      size = next;
+    }
+    if (!size || (declared !== null && size !== declared)) return archiveFail(400);
+    return buffer.buffer.slice(0, size);
+  } catch (error) {
+    return archiveFail(error instanceof Error && error.name === "TimeoutError" ? 408 : 400);
+  } finally {
+    signal.removeEventListener("abort", cancel);
+    cancel();
+    reader.releaseLock();
+  }
+}
+
+let archiveInFlight = 0;
+
+/** Validate the session and scope before consuming the bounded JSON envelope. */
+export async function proxyArchiveUpload(
+  request: Request, env: Env, send: Fetcher = fetch,
+): Promise<Response> {
+  let admitted = false;
+  try {
+    const auth = credentials(request, env, true);
+    if (auth instanceof Response) return auth;
+    if (request.headers.has(COMPANY_HEADER)) return archiveFail(403);
+    const requestId = request.headers.get(ARCHIVE_REQUEST_HEADER);
+    const site = request.headers.get(ARCHIVE_SITE_HEADER);
+    if (!isUuid(requestId) || (site !== null && !isUuid(site))) return archiveFail(400);
+    if (site !== null) auth.headers.set(ARCHIVE_SITE_HEADER, site);
+
+    if (archiveInFlight >= 2) return archiveFail(429);
+    archiveInFlight += 1;
+    admitted = true;
+    const check = await send(new URL("/archive/check", auth.service),
+      requestOptions(request, auth.headers, 10000));
+    try {
+      const code = archiveStatus(check, 204);
+      if (code !== 204) return archiveFail(code);
+    } finally { await discard(check); }
+
+    const body = await readArchiveEnvelope(request);
+    if (body instanceof Response) return body;
+    const headers = new Headers(auth.headers);
+    headers.set(ARCHIVE_REQUEST_HEADER, requestId);
+    headers.set("Content-Type", "application/json");
+    const upstream = await send(new URL("/archive/upload", auth.service), {
+      ...requestOptions(request, headers, 75000), body,
+    });
+    try {
+      const code = archiveStatus(upstream, 200);
+      if (code !== 200) return archiveFail(code);
+      const receipt = parseArchiveReceipt(await boundedJson(upstream), requestId);
+      if (!receipt) return archiveFail(503);
+      return Response.json(receipt, { headers: { "Cache-Control": "no-store" } });
+    } finally { await discard(upstream); }
+  } catch (error) {
+    return archiveFail(error instanceof Error && error.name === "TimeoutError" ? 504 : 503);
+  } finally {
+    if (admitted) archiveInFlight -= 1;
   }
 }

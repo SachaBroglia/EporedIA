@@ -3868,3 +3868,53 @@ def test_archive_http_rechecks_revoked_access_after_format_check(
     assert post_archive(lab).status_code == 401
     assert upload_rows(lab) == ([], [])
     assert list(lab.root.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    "case,status",
+    [
+        ("granted", 204),
+        ("no_grants", 403),
+        ("foreign_site", 403),
+        ("revoked", 401),
+        ("stale", 403),
+    ],
+)
+def test_archive_check_is_bodyless_and_authorizes_original_scope(
+    archive_http_lab, monkeypatch, case, status
+):
+    lab = archive_http_lab
+    if case == "no_grants":
+        lab.context = choose(lab.env, lab.token)
+    else:
+        upload_access(lab)
+    headers = {"X-Eporedia-Context": str(lab.context)}
+    if case == "foreign_site":
+        headers["X-Eporedia-Site"] = str(lab.env.ids.pola)
+    elif case == "stale":
+        headers["X-Eporedia-Context"] = str(uuid4())
+    elif case == "revoked":
+        assert revoke_session(lab.env.runtime, lab.token)
+
+    async def forbidden(_request):
+        pytest.fail("Archive check must not consume a document.")
+
+    monkeypatch.setattr(archive_http, "read_envelope", forbidden)
+    response = lab.client.post("/archive/check", headers=headers)
+    assert response.status_code == status
+    assert response.headers["x-eporedia-protected"] == "1"
+    assert response.headers["cache-control"] == "no-store"
+    if status == 204:
+        assert not response.content
+    assert upload_rows(lab) == ([], [])
+    assert list(lab.root.iterdir()) == []
+
+
+def test_archive_check_is_unavailable_without_store(upload_lab):
+    lab = upload_lab
+    origin = "https://app.demo.invalid"
+    with TestClient(
+        protect_business_api(FastAPI(), lab.env.runtime, origin), base_url=origin
+    ) as client:
+        assert client.post("/archive/check").status_code == 404
+    assert upload_rows(lab) == ([], [])

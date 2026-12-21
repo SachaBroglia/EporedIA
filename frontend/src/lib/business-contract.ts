@@ -45,13 +45,40 @@ export function parseContext(value: unknown): string | null {
 }
 
 
-export type BusinessModule = "assistant" | "documents";
+export type BusinessModule = "assistant" | "documents" | "archive";
 
 const requirements: Record<BusinessModule, readonly string[]> = {
   assistant: ["assistant.generate"],
   documents: ["documents.upload", "documents.read", "documents.ask"],
+  archive: ["archive.read", "archive.upload"],
 };
 
 export function allowedModule(permissions: readonly string[], module: BusinessModule): boolean {
   return requirements[module].every((permission) => permissions.includes(permission));
+}
+
+export const ARCHIVE_MAX_BYTES = 10 * 1024 * 1024;
+export const ARCHIVE_MAX_ENVELOPE = 4 * Math.ceil(ARCHIVE_MAX_BYTES / 3) + 16384;
+export const ARCHIVE_REQUEST_HEADER = "X-Eporedia-Request";
+export const ARCHIVE_SITE_HEADER = "X-Eporedia-Site";
+
+export type ArchiveReceipt = {
+  document_id: string;
+  version_id: string;
+  company_id: string;
+  request_id: string;
+  byte_size: number;
+  state: "ready";
+};
+
+export function parseArchiveReceipt(value: unknown, requestId: string): ArchiveReceipt | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const { document_id, version_id, company_id, request_id, byte_size, state } =
+    value as Record<string, unknown>;
+  if (Object.keys(value).length !== 6 ||
+      !isUuid(document_id) || !isUuid(version_id) || !isUuid(company_id) ||
+      !isUuid(request_id) || request_id !== requestId || state !== "ready" ||
+      typeof byte_size !== "number" || !Number.isInteger(byte_size) ||
+      byte_size < 1 || byte_size > ARCHIVE_MAX_BYTES) return null;
+  return { document_id, version_id, company_id, request_id, byte_size, state };
 }
