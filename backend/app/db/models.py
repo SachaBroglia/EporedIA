@@ -400,3 +400,26 @@ class AuditEvent(Base):
     delegation_id: Mapped[UUID | None]
     draft_id: Mapped[UUID | None]
     approval_id: Mapped[UUID | None]
+
+
+class AuthenticationEvent(Base):
+    """Private security history independent of tenant activity and session expiry."""
+
+    __tablename__ = "auth_events"
+    __table_args__ = (
+        sa.CheckConstraint(
+            "(action IN ('login.started','callback.failed') AND user_id IS NULL) OR "
+            "(action IN ('session.issued','session.revoked') AND user_id IS NOT NULL)",
+            name="ck_auth_event_shape",
+        ),
+        sa.Index("ix_auth_events_time", "occurred_at", "id"),
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        primary_key=True, server_default=sa.text("gen_random_uuid()")
+    )
+    occurred_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), server_default=sa.text("clock_timestamp()")
+    )
+    action: Mapped[str] = mapped_column(sa.String(32))
+    user_id: Mapped[UUID | None]

@@ -1031,6 +1031,7 @@ German and Portuguese.
 - [x] [Encrypted development backup export and isolated restore verification](docs/backup-recovery.md)
 - [x] [Activity log for company selections, ready versions and audit reviews](docs/activity-log.md)
 - [x] [Audited archive searches, downloads, AI comparisons and access denials](docs/activity-log.md#protected-archive-operations)
+- [x] [Private authentication activity log](docs/activity-log.md#authentication-events)
 - [x] Daily backup scheduling, duplicate prevention and safe retention preview
 - [x] Disposable Keycloak integration environment
 - [x] Full-stack authentication validation with HTTPS, PostgreSQL and Chromium

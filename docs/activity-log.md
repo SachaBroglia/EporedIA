@@ -1,4 +1,4 @@
-# Activity log | 6.43B
+# Activity log | 6.43C
 
 Migration `0013` adds a private PostgreSQL activity log. No audit route,
 browser view, agent connector or export is enabled by this change.
@@ -57,6 +57,45 @@ these events. Never attribute a stale response to a newly selected company.
 Direct calls to internal helpers outside the HTTP listener do not produce
 these release events.
 
+## Authentication events
+
+Migration `0015` keeps authentication history in a separate private table,
+`auth_events`. A login can precede company selection. A company reviewer
+cannot see this history, even with `audit.read`. Only trusted database
+operators can inspect it. No authentication history endpoint is provided.
+
+| Event | Meaning | User UUID |
+| --- | --- | --- |
+| `login.started` | PostgreSQL stored a new login attempt | Absent |
+| `callback.failed` | The login service rejected a callback | Absent |
+| `session.issued` | PostgreSQL created a session | Required |
+| `session.revoked` | A session changed from unrevoked to revoked | Required |
+
+Each row also has an independent event UUID and server timestamp. The table
+has no company, session or attempt identifier, credential digest, network
+address, callback parameter, provider claim or error text. User UUIDs remain
+sensitive. Session cleanup leaves this history intact.
+
+Attempts and session issuance commit with their events. A write failure
+blocks those operations. Revocation takes priority over recording it. If the
+event insert fails, including a lock wait over 500 ms, the trigger emits a
+generic database warning and lets revocation proceed. An overall database
+outage, cancellation or transaction failure can still prevent logout.
+Re-login can issue one session and revoke another. Issuance does not confirm
+cookie delivery. Session checks, expiry and cleanup create no events.
+
+The application records a rejected callback in a separate transaction.
+Replay, unregistered identities and provider errors share the same outcome.
+This is not evidence of a wrong password. Only callbacks reaching the login
+service are covered. Earlier HTTP rejections, admission limits and provider
+activity outside EporedIA are excluded. The restricted runtime can record
+only a fixed anonymous failure directly and cannot nominate a user.
+The writer trusts the application to report that failure truthfully.
+A crash before the separate commit can leave a gap.
+
+Reapply runtime grants after migration. The development database script
+does this automatically. Previous sessions and failures are not backfilled.
+
 ## Internal review
 
 The trusted server can call `recent_activity(engine, token, context)` from
@@ -89,15 +128,16 @@ bash scripts/dev_database.sh
 python -m scripts.backup_lab
 ```
 
+Migration 0015 refuses downgrade when authentication history exists.
 Migration 0014 refuses downgrade when archive access events exist.
 Migration 0013 refuses to discard a nonempty log. Preserve the database and
 use a forward migration for corrections. Encrypted development backups include
-the log and continue to exclude session and login attempt rows. See the
+both logs and continue to exclude session and login attempt rows. See the
 [recovery rehearsal](backup-recovery.md) for older copies.
 
 ## Remaining work
 
-Extend coverage to authentication failures, other business operations,
+Extend coverage to earlier HTTP rejections, other business operations,
 exports, approvals and corrections. Define retention, independent
 monitoring, audit access review and safe handling of failures before production.
 Any future browser surface needs authorization and stale-response tests.

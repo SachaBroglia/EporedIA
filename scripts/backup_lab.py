@@ -350,10 +350,10 @@ def restore_database(work, pg, dump):
         versions = conn.scalars(
             sa.text("SELECT version_num FROM public.alembic_version")
         ).all()
-        if versions in (["0012"], ["0013"]):
+        if versions in (["0012"], ["0013"], ["0014"]):
             cfg = Config("alembic.ini")
             cfg.attributes["connection"] = conn
-            command.upgrade(cfg, "0014")
+            command.upgrade(cfg, "0015")
             grant_runtime_reads(conn, schema="public", role=RUNTIME)
     with connect(work, TARGET) as db:
         check(db.execute("SELECT count(*) FROM auth_sessions").fetchone() == (0,))
@@ -411,6 +411,13 @@ def rehearse(work, pg):
         check(db.execute("SELECT count(*) FROM archive_documents").fetchone() == (2,))
         check({ref for ref, _ in versions} == set(expected))
     with connect(work, TARGET) as db:
+        events = db.execute(
+            "SELECT action, user_id FROM auth_events ORDER BY action"
+        ).fetchall()
+        check(events == [("login.started", None), ("session.issued", user_id)])
+        print(
+            "OK — eventi di autenticazione recuperati senza ripristinare le sessioni."
+        )
         rows = db.execute(
             "SELECT company_id, resource_id, user_id FROM audit_events "
             "WHERE action='archive.ready' AND outcome='success'"

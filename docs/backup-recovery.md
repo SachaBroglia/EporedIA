@@ -38,12 +38,14 @@ temporary directories before repeating the test.
 
 The rehearsal leaves **no retained backup**. It provides no live restore,
 scheduled export, off-site storage, retention policy or provider recovery.
-New backups require migration 0014 and include the private activity log.
+New backups require migration 0015 and include both private activity logs.
+The lab checks that the original login start and session issuance survive
+without bringing back the attempt, the session or any browser credentials.
 The four synthetic PDF versions must restore with their four ready events.
 The lab also checks that a successful catalog read and a denied download
 survive recovery in each company without losing or duplicating events.
-For an authenticated 0012 or 0013 backup, the verifier upgrades only the temporary
-restored database to 0014 and provisions its restricted runtime. It leaves the
+For an authenticated 0012, 0013 or 0014 backup, the verifier upgrades only the temporary
+restored database to 0015 and provisions its restricted runtime. It leaves the
 source database and saved backup untouched and invents no historical events.
 See [activity log](activity-log.md) for coverage and limits.
 

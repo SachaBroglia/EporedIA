@@ -24,7 +24,7 @@ TENANT_TABLES = (
 )
 READ_TABLES = (*TENANT_TABLES, "permissions")
 PRIVATE_AUTH_TABLES = ("auth_login_attempts", "auth_sessions")
-PRIVATE_TABLES = (*PRIVATE_AUTH_TABLES, "audit_events")
+PRIVATE_TABLES = (*PRIVATE_AUTH_TABLES, "audit_events", "auth_events")
 AUDIT_FUNCTIONS = (
     "audit_recent(bytea, uuid)",
     "audit_archive_event(bytea, uuid, text, boolean, uuid, uuid, uuid)",
@@ -37,6 +37,7 @@ AUTH_FUNCTIONS = (
     "auth_touch_session(bytea)",
     "auth_revoke_session(bytea)",
     "auth_purge_expired()",
+    "auth_log_denial()",
     "auth_company_options(bytea)",
     "auth_select_company(bytea, uuid, uuid)",
 )

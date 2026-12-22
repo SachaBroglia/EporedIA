@@ -1,6 +1,8 @@
 """Orchestrate the internal OIDC login flow, using the restricted runtime."""
 
+import sqlalchemy as sa
 from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session
 
 from backend.app.auth.oidc import IdentityVerificationError
 from backend.app.auth.provider import (
@@ -12,6 +14,7 @@ from backend.app.auth.provider import (
     parse_callback,
 )
 from backend.app.auth.sessions import LoginStart, SessionCredential
+from backend.app.db.runtime import verify_runtime
 from backend.app.db.sessions import begin_login, consume_login, issue_session
 
 
@@ -36,6 +39,19 @@ def complete_login(
     the query or a form. The isolated auth HTTP service supplies that cookie.
     Provider failures consume the attempt; restart instead of retrying.
     """
+    try:
+        return _complete_login(engine, config, raw_query, browser_binding)
+    except LoginError:
+        # Persist only a fixed anonymous outcome after the attempt transaction.
+        with Session(engine) as session, session.begin():
+            verify_runtime(session)
+            session.execute(sa.text("SELECT auth_log_denial()"))
+        raise
+
+
+def _complete_login(
+    engine: Engine, config: ProviderConfig, raw_query: object, browser_binding: object
+) -> SessionCredential:
     callback = parse_callback(raw_query)
     challenge = consume_login(
         engine, state=callback.state, browser_binding=browser_binding

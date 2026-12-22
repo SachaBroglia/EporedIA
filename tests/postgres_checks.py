@@ -63,6 +63,7 @@ from backend.app.db.models import (
     ArchiveDocument,
     ArchiveVersion,
     AuditEvent,
+    AuthenticationEvent,
     AuthSession,
     Company,
     LoginAttempt,
@@ -2086,6 +2087,13 @@ def test_http_relogin_revokes_previous_real_session(
     assert first != second
     assert authenticate_session(env.runtime, first) is None
     assert authenticate_session(env.runtime, second) == env.ids.marta
+    assert auth_history(env) == [
+        ("login.started", None),
+        ("session.issued", env.ids.marta),
+        ("login.started", None),
+        ("session.issued", env.ids.marta),
+        ("session.revoked", env.ids.marta),
+    ]
 
 
 def test_auth_factory_refuses_missing_configuration(monkeypatch):
@@ -3549,7 +3557,7 @@ def test_audit_history_blocks_downgrade_after_upload(upload_lab):
     upload_access(lab)
     receipt = run_upload(lab)
     with (
-        pytest.raises(DBAPIError, match="Audit history exists"),
+        pytest.raises(DBAPIError, match="Authentication history exists"),
         lab.env.owner.begin() as conn,
     ):
         cfg = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
@@ -5270,7 +5278,7 @@ def test_access_log_downgrade_preserves_events(download_lab):
     lab = download_lab
     assert post_download(lab).status_code == 200
     with (
-        pytest.raises(IntegrityError, match="ck_audit_before_archive"),
+        pytest.raises(DBAPIError, match="Authentication history exists"),
         lab.env.owner.begin() as conn,
     ):
         cfg = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
@@ -5278,3 +5286,255 @@ def test_access_log_downgrade_preserves_events(download_lab):
         command.downgrade(cfg, "0013")
     (event,) = archive_access_rows(lab)
     assert event.resource_id == lab.receipt.version_id
+
+
+def auth_history(env):
+    with Session(env.owner) as session:
+        return session.execute(
+            sa.select(AuthenticationEvent.action, AuthenticationEvent.user_id).order_by(
+                AuthenticationEvent.occurred_at, AuthenticationEvent.id
+            )
+        ).all()
+
+
+def test_auth_log_http_lifecycle(
+    isolated_runtime,
+    auth_http_client,
+    auth_http_config,
+    monkeypatch,
+    demo_login_signing_key,
+):
+    env, client = isolated_runtime, auth_http_client
+    start = http_begin(client)
+    fake_login_provider(monkeypatch, auth_http_config, start, demo_login_signing_key)
+    response = http_complete(client, start, auth_http_config)
+    token = response.cookies[SESSION_COOKIE]
+    assert client.get("/auth/session").status_code == 200
+    assert (
+        client.post(
+            "/auth/logout", headers={"Origin": "https://app.demo.invalid"}
+        ).status_code
+        == 204
+    )
+    assert not revoke_session(env.runtime, token)
+    assert purge_authentication(env.runtime) == PurgeCounts(0, 1)
+    assert auth_history(env) == [
+        ("login.started", None),
+        ("session.issued", env.ids.marta),
+        ("session.revoked", env.ids.marta),
+    ]
+    assert not audit_rows(env)
+
+
+@pytest.mark.parametrize(
+    "reason", ["malformed", "binding", "issuer", "unregistered", "replay", "outage"]
+)
+def test_auth_log_failed_callback_is_anonymous(
+    isolated_runtime, login_config, monkeypatch, demo_login_signing_key, reason
+):
+    env, config = isolated_runtime, login_config
+    start = start_login(env.runtime, config)
+    fake_login_provider(
+        monkeypatch,
+        config,
+        start,
+        demo_login_signing_key,
+        outage=reason == "outage",
+        claims_overrides={"sub": "Unknown"} if reason == "unregistered" else {},
+    )
+    query = login_query(start, config)
+    binding = start.browser_binding
+    expected = [("login.started", None)]
+    if reason == "malformed":
+        query = "code=private-value"
+    elif reason == "binding":
+        binding = new_secret()
+    elif reason == "issuer":
+        query = login_query(start, config, iss="https://other.invalid")
+    elif reason == "replay":
+        complete_login(env.runtime, config, raw_query=query, browser_binding=binding)
+        expected.append(("session.issued", env.ids.marta))
+    with pytest.raises(LoginError):
+        complete_login(env.runtime, config, raw_query=query, browser_binding=binding)
+    assert auth_history(env) == expected + [("callback.failed", None)]
+    assert not audit_rows(env)
+
+
+def test_auth_log_company_review_sees_no_identity_history(isolated_runtime):
+    env = isolated_runtime
+    business_grant(env, "audit.read")
+    begin_login(env.runtime)
+    token = login_as_marta(env)
+    context = choose(env, token)
+    (selection,) = recent_activity(env.runtime, token, context)
+    assert selection["action"] == "company.select"
+    assert auth_history(env) == [
+        ("login.started", None),
+        ("session.issued", env.ids.marta),
+    ]
+
+
+def test_auth_log_schema_is_minimal_and_private(migrated):
+    conn, _ = migrated
+    assert {c["name"] for c in sa.inspect(conn).get_columns("auth_events")} == {
+        "id",
+        "occurred_at",
+        "action",
+        "user_id",
+    }
+    assert conn.scalar(sa.text("""
+        SELECT relrowsecurity AND NOT EXISTS (
+            SELECT 1 FROM pg_policy WHERE polrelid = c.oid
+        ) FROM pg_class c WHERE oid = 'auth_events'::regclass
+    """))
+
+
+@pytest.mark.parametrize(
+    "action,identified",
+    [
+        ("login.started", True),
+        ("callback.failed", True),
+        ("session.issued", False),
+        ("session.revoked", False),
+        ("free-text", False),
+    ],
+)
+def test_auth_log_rejects_invalid_shapes(migrated, action, identified):
+    conn, _ = migrated
+    with pytest.raises(IntegrityError) as error, conn.begin_nested():
+        conn.execute(
+            sa.insert(AuthenticationEvent).values(
+                action=action, user_id=uuid4() if identified else None
+            )
+        )
+    assert error.value.orig.diag.constraint_name == "ck_auth_event_shape"
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT * FROM auth_events",
+        "INSERT INTO auth_events (action) VALUES ('login.started')",
+        "UPDATE auth_events SET action='login.started'",
+        "DELETE FROM auth_events",
+        "TRUNCATE auth_events",
+    ],
+)
+def test_auth_log_runtime_cannot_read_or_rewrite_history(isolated_runtime, sql):
+    with pytest.raises(DBAPIError) as error, isolated_runtime.runtime.begin() as conn:
+        conn.exec_driver_sql(sql)
+    assert error.value.orig.sqlstate == "42501"
+
+
+def test_auth_log_runtime_rejects_accidental_column_grant(isolated_runtime):
+    env = isolated_runtime
+    with env.owner.begin() as conn:
+        role = conn.dialect.identifier_preparer.quote_identifier(
+            env.runtime.url.username
+        )
+        conn.exec_driver_sql(f"GRANT SELECT (user_id) ON auth_events TO {role}")
+    with pytest.raises(RuntimeError, match="audit history"):
+        begin_login(env.runtime)
+
+
+def test_auth_log_rollback_keeps_session_live(isolated_runtime):
+    env = isolated_runtime
+    token = login_as_marta(env)
+    with env.runtime.connect() as conn:
+        assert conn.scalar(
+            sa.text("SELECT auth_revoke_session(:token)"),
+            {"token": secret_digest(token)},
+        )
+        conn.rollback()
+    assert authenticate_session(env.runtime, token) == env.ids.marta
+    assert auth_history(env) == [("session.issued", env.ids.marta)]
+
+
+def test_auth_log_failed_write_blocks_session_and_attempt_but_allows_logout(
+    isolated_runtime,
+):
+    env = isolated_runtime
+    token = login_as_marta(env)
+    with env.owner.begin() as conn:
+        conn.exec_driver_sql(
+            "ALTER TABLE auth_events ADD CONSTRAINT lab_outage CHECK (false) NOT VALID"
+        )
+    with pytest.raises(IntegrityError):
+        begin_login(env.runtime)
+    with pytest.raises(IntegrityError):
+        login_as_marta(env)
+    assert revoke_session(env.runtime, token)
+    assert authenticate_session(env.runtime, token) is None
+    with env.owner.connect() as conn:
+        assert conn.scalar(sa.text("SELECT count(*) FROM auth_sessions")) == 1
+        assert conn.scalar(sa.text("SELECT count(*) FROM auth_login_attempts")) == 0
+    assert auth_history(env) == [("session.issued", env.ids.marta)]
+
+
+def test_auth_log_anonymous_history_blocks_downgrade(migrated):
+    conn, cfg = migrated
+    conn.execute(sa.text("SELECT auth_log_denial()"))
+    with (
+        pytest.raises(DBAPIError, match="Authentication history exists"),
+        conn.begin_nested(),
+    ):
+        command.downgrade(cfg, "0014")
+    assert conn.scalar(sa.text("SELECT action FROM auth_events")) == "callback.failed"
+
+
+@pytest.mark.parametrize(
+    "revision,action,target,match",
+    [
+        ("0013", "archive.ready", "0009", "Audit history exists"),
+        ("0014", "archive.download", "0013", "ck_audit_before_archive"),
+    ],
+)
+def test_auth_log_legacy_downgrade_guards(migrated, revision, action, target, match):
+    # Exercise the older guards without an earlier refusal from migration 0015.
+    conn, cfg = migrated
+    command.downgrade(cfg, revision)
+    resource = uuid4()
+    conn.execute(
+        sa.insert(AuditEvent).values(
+            company_id=uuid4(),
+            user_id=uuid4(),
+            resource_id=resource,
+            action=action,
+            outcome="success",
+        )
+    )
+    with pytest.raises(DBAPIError, match=match), conn.begin_nested():
+        command.downgrade(cfg, target)
+    assert conn.scalar(sa.select(AuditEvent.resource_id)) == resource
+
+
+def test_auth_log_busy_table_does_not_prevent_revocation(isolated_runtime):
+    env = isolated_runtime
+    token = login_as_marta(env)
+    with env.owner.begin() as conn:
+        conn.exec_driver_sql("LOCK TABLE auth_events IN SHARE MODE")
+        with env.runtime.begin() as runtime:
+            runtime.exec_driver_sql("SET LOCAL statement_timeout = '4s'")
+            assert runtime.scalar(
+                sa.text("SELECT auth_revoke_session(:token)"),
+                {"token": secret_digest(token)},
+            )
+    assert authenticate_session(env.runtime, token) is None
+    assert auth_history(env) == [("session.issued", env.ids.marta)]
+
+
+def test_auth_log_failed_denial_write_returns_generic_error(
+    isolated_runtime, auth_http_client
+):
+    env, client = isolated_runtime, auth_http_client
+    http_begin(client)
+    with env.owner.begin() as conn:
+        conn.exec_driver_sql(
+            "ALTER TABLE auth_events ADD CONSTRAINT lab_outage CHECK (action <> 'callback.failed')"
+        )
+    response = client.get("/auth/callback?code=private-value")
+    assert response.status_code == 303
+    assert response.headers["location"] == "https://app.demo.invalid/auth/unavailable"
+    assert SESSION_COOKIE not in response.cookies
+    assert_no_issued_sessions(env)
+    assert auth_history(env) == [("login.started", None)]
