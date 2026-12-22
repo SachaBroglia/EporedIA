@@ -38,9 +38,9 @@ def binaries():
 
 def catalog(db):
     if db.execute("SELECT version_num FROM public.alembic_version").fetchall() != [
-        ("0013",)
+        ("0014",)
     ]:
-        raise BackupError("Expected EporedIA migration 0013.")
+        raise BackupError("Expected EporedIA migration 0014.")
     rows = db.execute("""
         SELECT company_id, id, byte_size, sha256_digest, storage_state
         FROM public.archive_versions ORDER BY company_id, id LIMIT 100001

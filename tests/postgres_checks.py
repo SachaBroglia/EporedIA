@@ -46,7 +46,7 @@ from backend.app.auth.provider import LoginError, ProviderConfig, ProviderError
 from backend.app.auth.sessions import LoginStart, new_secret, secret_digest
 from backend.app.auth_app import create_auth_app
 from backend.app.business_app import create_business_app, protect_business_api
-from backend.app.db.audit import recent_activity
+from backend.app.db.audit import recent_activity, record_archive_access
 from backend.app.db.auth_maintenance import PurgeCounts, purge_authentication
 from backend.app.db.authorization import authorized_action_revision
 from backend.app.db.business_access import (
@@ -4981,3 +4981,300 @@ def test_audit_revocation_between_session_check_and_read(isolated_runtime):
         sa.event.remove(env.runtime, "before_cursor_execute", revoke_before_query)
     assert revoked == [1]
     assert [r.action for r in audit_rows(env)] == ["company.select"]
+
+
+def archive_access_rows(lab):
+    return [
+        row
+        for row in audit_rows(lab.env)
+        if row.action.startswith("archive.") and row.action != "archive.ready"
+    ]
+
+
+@pytest.mark.parametrize("scope", ["company", "site", "empty"])
+def test_access_log_catalog_one_event_per_page(catalog_http_lab, scope):
+    lab = catalog_http_lab
+    ids = lab.env.ids
+    site = ids.ivrea if scope == "site" else None
+    catalog_access(lab, role=ids.mover if site else None)
+    headers = {"X-Eporedia-Site": str(site)} if site else {}
+    result = post_catalog(
+        lab, {"search": "private search" if scope == "empty" else ""}, headers
+    )
+    assert result.status_code == 200
+    assert (
+        len(result.json()["documents"]) == {"company": 2, "site": 1, "empty": 0}[scope]
+    )
+    (event,) = archive_access_rows(lab)
+    assert event.company_id == event.resource_id == ids.a
+    assert event.site_id == site and event.user_id == ids.marta
+    assert (event.action, event.outcome) == ("archive.list", "success")
+    assert "private search" not in str(vars(event))
+
+
+@pytest.mark.parametrize(
+    "path,action",
+    [
+        ("/archive/read-check", "archive.read_check"),
+        ("/archive/check", "archive.upload_check"),
+        ("/archive/upload", "archive.upload"),
+        ("/archive/list", "archive.list"),
+        ("/archive/ask", "archive.ask"),
+    ],
+)
+def test_access_log_scoped_denials_before_body(
+    archive_http_lab, monkeypatch, path, action
+):
+    lab = archive_http_lab
+    monkeypatch.setenv("EPOREDIA_ARCHIVE_AI_ENABLED", "1")
+    context = choose(lab.env, lab.token)
+
+    async def forbidden(*args, **kwargs):
+        pytest.fail("A denied request must not read the envelope")
+
+    monkeypatch.setattr(archive_http, "read_envelope", forbidden)
+    response = lab.client.post(
+        path,
+        headers={
+            "X-Eporedia-Context": str(context),
+            "X-Eporedia-Site": str(lab.env.ids.pola),
+        },
+    )
+    assert response.status_code == 403
+    (row,) = archive_access_rows(lab)
+    assert (row.action, row.outcome) == (action, "denied")
+    assert row.user_id == lab.env.ids.marta
+    assert row.resource_id == row.company_id == lab.env.ids.a and row.site_id is None
+
+
+def test_access_log_preflight_and_retry_do_not_duplicate_upload(archive_http_lab):
+    lab = archive_http_lab
+    upload_access(lab)
+    for path in ("/archive/read-check", "/archive/check"):
+        assert (
+            lab.client.post(
+                path, headers={"X-Eporedia-Context": str(lab.context)}
+            ).status_code
+            == 204
+        )
+    for _ in range(2):
+        assert post_archive(lab).status_code == 200
+    assert [r.action for r in audit_rows(lab.env)] == [
+        "company.select",
+        "archive.ready",
+    ]
+
+
+def test_access_log_download_exact_resource_and_privacy(download_lab):
+    lab = download_lab
+    business_grant(lab.env, "audit.read")
+    lab.context = choose(lab.env, lab.token)
+    assert post_download(lab).content == lab.content
+    events = recent_activity(lab.env.runtime, lab.token, lab.context)
+    rows = [row for row in events if row["action"] == "archive.download"]
+    (row,) = rows
+    assert row["outcome"] == "success"
+    assert row["site_id"] == str(lab.env.ids.ivrea)
+    assert row["resource_id"] == str(lab.receipt.version_id)
+    for secret in (
+        lab.token,
+        lab.metadata.title,
+        lab.metadata.original_filename,
+        lab.content.decode(),
+    ):
+        assert secret not in str(events)
+
+
+@pytest.mark.parametrize("case", ["missing", "wrong_site", "foreign"])
+def test_access_log_denied_download_does_not_copy_resource_ids(download_lab, case):
+    lab = download_lab
+    ids = lab.env.ids
+    headers = {}
+    if case == "foreign":
+        business_grant(lab.env, "archive.read", "archive.download", role=ids.reviewer)
+        lab.context = choose(lab.env, lab.token, ids.b)
+    elif case == "wrong_site":
+        headers["X-Eporedia-Site"] = str(ids.turin)
+    else:
+        headers["X-Eporedia-Version"] = str(uuid4())
+    assert post_download(lab, **headers).status_code == 403
+    (row,) = archive_access_rows(lab)
+    assert row.company_id == row.resource_id == (ids.b if case == "foreign" else ids.a)
+    assert row.action == "archive.download" and row.outcome == "denied"
+    assert row.site_id is None and lab.observed.reads == 0
+
+
+@pytest.mark.parametrize(
+    "case,status",
+    [
+        ("stale", 403),
+        ("revoked", 401),
+        ("invalid", 400),
+        ("integrity", 503),
+        ("origin", 403),
+    ],
+)
+def test_access_log_never_claims_release_on_failure(
+    download_lab, monkeypatch, case, status
+):
+    lab = download_lab
+    headers = {}
+    if case == "stale":
+        choose(lab.env, lab.token, lab.env.ids.b)
+    elif case == "revoked":
+        assert revoke_session(lab.env.runtime, lab.token)
+    elif case == "invalid":
+        headers["X-Eporedia-Version"] = "invalid"
+    elif case == "integrity":
+        monkeypatch.setattr(lab.observed, "read", lambda *_: b"bad")
+    else:
+        headers["Origin"] = "https://other.demo.invalid"
+    assert post_download(lab, **headers).status_code == status
+    assert archive_access_rows(lab) == []
+
+
+@pytest.mark.parametrize("count", [1, 2])
+def test_access_log_ask_records_versions_without_prompt_or_answer(ask_lab, count):
+    lab = ask_lab
+    if count == 2:
+        business_grant(lab.env, "archive.upload")
+        lab.context = choose(lab.env, lab.token)
+        lab.body["documents"].append(ask_pair(run_upload(lab, request_id=uuid4())))
+    assert post_ask(lab).status_code == 200
+    rows = archive_access_rows(lab)
+    assert len(rows) == count
+    assert {str(r.resource_id) for r in rows} == {
+        d["version_id"] for d in lab.body["documents"]
+    }
+    assert all(r.action == "archive.ask" and r.outcome == "success" for r in rows)
+    for text in (lab.body["question"], "Synthetic answer", "Synthetic excerpt"):
+        assert all(text not in str(vars(r)) for r in rows)
+
+
+def test_access_log_comparison_rollback_on_second_rejection(ask_lab):
+    lab = ask_lab
+    first = (lab.receipt.document_id, lab.receipt.version_id)
+    with pytest.raises(PermissionError):
+        record_archive_access(
+            lab.env.runtime,
+            lab.token,
+            lab.context,
+            "archive.ask",
+            versions=(first, (uuid4(), uuid4())),
+        )
+    assert archive_access_rows(lab) == []
+
+
+@pytest.mark.parametrize("operation", ["switch", "revoke", "unready"])
+def test_access_log_rechecks_before_response(download_lab, monkeypatch, operation):
+    lab = download_lab
+    original = archive_http.record_archive_access
+
+    def change(*args, **kwargs):
+        if operation == "switch":
+            choose(lab.env, lab.token, lab.env.ids.b)
+        elif operation == "revoke":
+            with lab.env.owner.begin() as conn:
+                conn.execute(
+                    sa.delete(RolePermission).where(
+                        RolePermission.permission_code == "archive.download"
+                    )
+                )
+        else:
+            with lab.env.owner.begin() as conn:
+                conn.execute(
+                    sa.update(ArchiveVersion)
+                    .where(ArchiveVersion.id == lab.receipt.version_id)
+                    .values(storage_state="failed")
+                )
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(archive_http, "record_archive_access", change)
+    response = post_download(lab)
+    assert response.status_code == 403 and "content-disposition" not in response.headers
+    assert lab.observed.reads == 1 and lab.content not in response.content
+    assert [r.outcome for r in archive_access_rows(lab)] == (
+        ["denied"] if operation == "unready" else []
+    )
+
+
+@pytest.mark.parametrize("path", ["list", "download", "ask"])
+def test_access_log_storage_error_blocks_output(ask_lab, path):
+    lab = ask_lab
+    with lab.env.owner.begin() as conn:
+        role = conn.dialect.identifier_preparer.quote_identifier(
+            lab.env.runtime.url.username
+        )
+        conn.exec_driver_sql(
+            "REVOKE EXECUTE ON FUNCTION audit_archive_event(bytea,uuid,text,boolean,uuid,uuid,uuid) FROM "
+            + role
+        )
+    response = {"list": post_catalog, "download": post_download, "ask": post_ask}[path](
+        lab
+    )
+    assert response.status_code == 503 and set(response.json()) == {"error"}
+    assert "content-disposition" not in response.headers
+    assert response.headers["cache-control"] == "no-store" and not archive_access_rows(
+        lab
+    )
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "unknown",
+        "wrong_pair",
+        "foreign_site",
+        "no_ai",
+        "injected_denial",
+        "upload_success",
+        "wrong_context",
+    ],
+)
+def test_access_log_sql_rejects_unverified_metadata(download_lab, case):
+    lab = download_lab
+    params = {
+        "token": secret_digest(lab.token),
+        "context": lab.context,
+        "action": "archive.download",
+        "denied": False,
+        "site": None,
+        "doc": lab.receipt.document_id,
+        "ver": lab.receipt.version_id,
+    }
+    params.update(
+        {
+            "unknown": {"action": "custom.action"},
+            "wrong_pair": {"doc": uuid4()},
+            "foreign_site": {"site": lab.env.ids.pola},
+            "no_ai": {"action": "archive.ask"},
+            "injected_denial": {"denied": True},
+            "upload_success": {"action": "archive.upload"},
+            "wrong_context": {"context": uuid4()},
+        }[case]
+    )
+    with lab.env.runtime.begin() as conn:
+        assert (
+            conn.scalar(
+                sa.text(
+                    "SELECT audit_archive_event(:token,:context,:action,:denied,:site,:doc,:ver)"
+                ),
+                params,
+            )
+            is False
+        )
+    assert not archive_access_rows(lab)
+
+
+def test_access_log_downgrade_preserves_events(download_lab):
+    lab = download_lab
+    assert post_download(lab).status_code == 200
+    with (
+        pytest.raises(IntegrityError, match="ck_audit_before_archive"),
+        lab.env.owner.begin() as conn,
+    ):
+        cfg = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+        cfg.attributes["connection"] = conn
+        command.downgrade(cfg, "0013")
+    (event,) = archive_access_rows(lab)
+    assert event.resource_id == lab.receipt.version_id

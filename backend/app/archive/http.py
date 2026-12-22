@@ -27,6 +27,7 @@ from backend.app.archive.ingress import (
 )
 from backend.app.archive.storage import ArchiveStore
 from backend.app.archive.workflow import store_new_document
+from backend.app.db.audit import record_archive_access
 from backend.app.db.authorization import authorized_action_revision
 from backend.app.db.business_access import verified_session
 from backend.app.db.runtime import bind_tenant
@@ -198,7 +199,11 @@ async def archive_list(
         )
     except UploadInputError as exc:
         return JSONResponse({"error": "Archive input refused."}, status_code=exc.status)
-    return JSONResponse(result)
+    response = JSONResponse(result)
+    await run_in_threadpool(
+        record_archive_access, engine, token, context, "archive.list", site=site
+    )
+    return response
 
 
 async def archive_download(
@@ -220,7 +225,7 @@ async def archive_download(
         )
     except UploadInputError as exc:
         return JSONResponse({"error": "Archive input refused."}, status_code=exc.status)
-    return Response(
+    response = Response(
         content=data,
         media_type="application/octet-stream",
         headers={
@@ -230,6 +235,16 @@ async def archive_download(
             "X-Eporedia-Version": str(decision.version),
         },
     )
+    await run_in_threadpool(
+        record_archive_access,
+        engine,
+        token,
+        context,
+        "archive.download",
+        site=site,
+        versions=((decision.document, decision.version),),
+    )
+    return response
 
 
 async def archive_ask(
@@ -246,6 +261,15 @@ async def archive_ask(
         response = JSONResponse(answer)
         if len(response.body) > MAX_REPLY:
             raise UploadInputError(503)
+        await run_in_threadpool(
+            record_archive_access,
+            engine,
+            token,
+            context,
+            "archive.ask",
+            site=site,
+            versions=question.versions,
+        )
         return response
     except UploadInputError as exc:
         return JSONResponse(

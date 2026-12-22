@@ -25,7 +25,10 @@ TENANT_TABLES = (
 READ_TABLES = (*TENANT_TABLES, "permissions")
 PRIVATE_AUTH_TABLES = ("auth_login_attempts", "auth_sessions")
 PRIVATE_TABLES = (*PRIVATE_AUTH_TABLES, "audit_events")
-AUDIT_FUNCTIONS = ("audit_recent(bytea, uuid)",)
+AUDIT_FUNCTIONS = (
+    "audit_recent(bytea, uuid)",
+    "audit_archive_event(bytea, uuid, text, boolean, uuid, uuid, uuid)",
+)
 AUTH_FUNCTIONS = (
     "resolve_verified_user(text, text)",
     "auth_store_attempt(bytea, bytea, text, text)",

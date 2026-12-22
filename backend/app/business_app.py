@@ -28,6 +28,7 @@ from backend.app.auth.http import (
     _same_origin,
 )
 from backend.app.auth.provider import _https_origin
+from backend.app.db.audit import record_archive_access
 from backend.app.db.business_access import (
     REQUIRED,
     InvalidSession,
@@ -88,6 +89,18 @@ def protect_business_api(
         lifespan=lifespan,
     )
 
+    @asynccontextmanager
+    async def archive_operation(token, context, action, *, preflight=False):
+        operation = AuthOperation.SESSION if preflight else AuthOperation.BUSINESS
+        with admission.reserve(operation):
+            try:
+                yield
+            except PermissionError:
+                await run_in_threadpool(
+                    record_archive_access, engine, token, context, action, denied=True
+                )
+                raise
+
     async def dispatch(request: Request, call_next):
         path = request.scope["path"]
         if request.scope.get("root_path") or request.scope["query_string"]:
@@ -140,26 +153,30 @@ def protect_business_api(
         if COMPANY in request.headers:
             return _error(403)
         if path == "/archive/read-check":
-            with admission.reserve(AuthOperation.SESSION):
+            async with archive_operation(
+                token, context, "archive.read_check", preflight=True
+            ):
                 return await archive_read_check(request, engine, token, context)
         if path == "/archive/list":
-            with admission.reserve(AuthOperation.BUSINESS):
+            async with archive_operation(token, context, "archive.list"):
                 return await archive_list(request, engine, token, context)
         if path == "/archive/ask":
             if os.getenv("EPOREDIA_ARCHIVE_AI_ENABLED") != "1":
                 return _error(404)
-            with admission.reserve(AuthOperation.BUSINESS):
+            async with archive_operation(token, context, "archive.ask"):
                 return await archive_ask(request, engine, archive_store, token, context)
         if path == "/archive/download":
-            with admission.reserve(AuthOperation.BUSINESS):
+            async with archive_operation(token, context, "archive.download"):
                 return await archive_download(
                     request, engine, archive_store, token, context
                 )
         if path == "/archive/check":
-            with admission.reserve(AuthOperation.SESSION):
+            async with archive_operation(
+                token, context, "archive.upload_check", preflight=True
+            ):
                 return await archive_check(request, engine, token, context)
         if path == "/archive/upload":
-            with admission.reserve(AuthOperation.BUSINESS):
+            async with archive_operation(token, context, "archive.upload"):
                 return await archive_upload(
                     request, engine, archive_store, token, context
                 )

@@ -241,7 +241,54 @@ def seed(work, root, keys):
         credential is not None
         and authenticate_session(runtime, credential.token) == user_id
     )
+    exercise_archive_access(runtime, store, credential.token)
     return user_id, credential.token, expected
+
+
+def exercise_archive_access(runtime, store, token):
+    # Keep test-only dependencies out of the retained backup commands.
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from backend.app.auth.http import SESSION_COOKIE
+    from backend.app.business_app import protect_business_api
+    from backend.app.db.business_access import company_options
+
+    origin = "https://lab.invalid"
+    app = protect_business_api(FastAPI(), runtime, origin, archive_store=store)
+    with TestClient(app, base_url=origin) as client:
+        client.headers.update({"Origin": origin, "Cookie": f"{SESSION_COOKIE}={token}"})
+        companies = company_options(runtime, token)
+        check(len(companies) == 2)
+        context = companies[0]["context"]
+        for company in companies:
+            selected = client.post(
+                "/business/select",
+                headers={
+                    "X-Eporedia-Context": context,
+                    "X-Eporedia-Company": company["id"],
+                },
+            )
+            check(selected.status_code == 200)
+            context = selected.json()["context"]
+            headers = {"X-Eporedia-Context": context}
+            page = client.post("/archive/list", headers=headers, json={})
+            check(
+                page.status_code == 200 and page.json()["company_id"] == company["id"]
+            )
+            (doc,) = page.json()["documents"]
+            denied = client.post(
+                "/archive/download",
+                headers={
+                    **headers,
+                    "X-Eporedia-Document": doc["document_id"],
+                    "X-Eporedia-Version": doc["version_id"],
+                },
+            )
+            check(
+                denied.status_code == 403
+                and "content-disposition" not in denied.headers
+            )
 
 
 def check_access(work, user_id, token, expected):
@@ -303,10 +350,10 @@ def restore_database(work, pg, dump):
         versions = conn.scalars(
             sa.text("SELECT version_num FROM public.alembic_version")
         ).all()
-        if versions == ["0012"]:
+        if versions in (["0012"], ["0013"]):
             cfg = Config("alembic.ini")
             cfg.attributes["connection"] = conn
-            command.upgrade(cfg, "0013")
+            command.upgrade(cfg, "0014")
             grant_runtime_reads(conn, schema="public", role=RUNTIME)
     with connect(work, TARGET) as db:
         check(db.execute("SELECT count(*) FROM auth_sessions").fetchone() == (0,))
@@ -372,7 +419,26 @@ def rehearse(work, pg):
         check(
             set(rows) == {(ref.company_id, ref.version_id, user_id) for ref in expected}
         )
+        access = db.execute(
+            "SELECT company_id, action, outcome, user_id, resource_id, site_id "
+            "FROM audit_events WHERE action IN ('archive.list','archive.download')"
+        ).fetchall()
+        check(len(access) == 4)
+        check(
+            set(access)
+            == {
+                (cid, action, outcome, user_id, cid, None)
+                for cid in {ref.company_id for ref in expected}
+                for action, outcome in (
+                    ("archive.list", "success"),
+                    ("archive.download", "denied"),
+                )
+            }
+        )
     print("OK — registro recuperato senza duplicare gli eventi di archivio.")
+    print(
+        "OK — letture del catalogo e download negati verificati per entrambe le aziende."
+    )
     restored = work / "restored"
     recovery = work / "recovery.json"
     copy_versions(store_at(backup / "objects", recovery), versions, restored)

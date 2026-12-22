@@ -374,7 +374,12 @@ class AuditEvent(Base):
             "AND resource_id = company_id) OR "
             "(action = 'archive.ready' AND outcome = 'success') OR "
             "(action = 'audit.read' AND outcome IN ('success','denied') "
-            "AND site_id IS NULL AND resource_id = company_id)",
+            "AND site_id IS NULL AND resource_id = company_id) OR "
+            "(action = 'archive.list' AND outcome = 'success' AND resource_id = company_id) OR "
+            "(action IN ('archive.download','archive.ask') AND outcome = 'success') OR "
+            "(action IN ('archive.list','archive.download','archive.ask','archive.upload',"
+            "'archive.read_check','archive.upload_check') AND outcome = 'denied' "
+            "AND resource_id = company_id AND site_id IS NULL)",
             name="ck_audit_event_shape",
         ),
         sa.Index("ix_audit_company_time", "company_id", "occurred_at", "id"),
