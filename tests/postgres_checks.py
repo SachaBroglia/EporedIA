@@ -46,7 +46,11 @@ from backend.app.auth.provider import LoginError, ProviderConfig, ProviderError
 from backend.app.auth.sessions import LoginStart, new_secret, secret_digest
 from backend.app.auth_app import create_auth_app
 from backend.app.business_app import create_business_app, protect_business_api
-from backend.app.db.audit import recent_activity, record_archive_access
+from backend.app.db.audit import (
+    recent_activity,
+    record_archive_access,
+    record_business_access,
+)
 from backend.app.db.auth_maintenance import PurgeCounts, purge_authentication
 from backend.app.db.authorization import authorized_action_revision
 from backend.app.db.business_access import (
@@ -2630,6 +2634,7 @@ def test_business_http_withholds_pending_answer(
     assert response.status_code == {"logout": 401, "database": 503}.get(change, 403)
     assert "private result" not in response.text and state.token not in response.text
     assert response.headers["cache-control"] == "no-store"
+    assert not business_events(env)
 
 
 def test_business_rejects_before_parsing_upload(isolated_runtime, business_http):
@@ -5538,3 +5543,264 @@ def test_auth_log_failed_denial_write_returns_generic_error(
     assert SESSION_COOKIE not in response.cookies
     assert_no_issued_sessions(env)
     assert auth_history(env) == [("login.started", None)]
+
+
+def business_events(env):
+    return [
+        row
+        for row in audit_rows(env)
+        if row.action.startswith(("assistant.", "documents."))
+        or (row.action == "company.select" and row.outcome == "denied")
+    ]
+
+
+@pytest.mark.parametrize(
+    "path,action",
+    [
+        ("/generate", "assistant.generate"),
+        ("/documents/upload", "documents.upload"),
+        ("/rag/ask", "documents.ask"),
+    ],
+)
+@pytest.mark.parametrize("allowed", [True, False])
+def test_business_log_operation_outcome(
+    isolated_runtime, business_http, path, action, allowed
+):
+    env, state = isolated_runtime, business_http
+    if allowed:
+        business_grant(
+            env,
+            "assistant.generate",
+            "documents.upload",
+            "documents.read",
+            "documents.ask",
+        )
+    context = choose(env, state.token)
+    response = state.client.post(
+        path,
+        headers={"X-Eporedia-Context": str(context)},
+        json={"prompt": "private prompt"},
+    )
+    assert response.status_code == (200 if allowed else 403)
+    assert len(state.calls) == int(allowed)
+    (event,) = business_events(env)
+    assert (event.action, event.outcome) == (action, "success" if allowed else "denied")
+    assert event.company_id == event.resource_id == env.ids.a
+    assert event.user_id == env.ids.marta
+    assert (
+        event.site_id
+        is event.agent_id
+        is event.delegation_id
+        is event.draft_id
+        is event.approval_id
+        is None
+    )
+    assert "private prompt" not in str(vars(event))
+    assert state.token not in str(vars(event))
+
+
+@pytest.mark.parametrize(
+    "path,action",
+    [
+        ("/generate", "assistant.check"),
+        ("/documents/upload", "documents.upload_check"),
+        ("/rag/ask", "documents.ask_check"),
+    ],
+)
+@pytest.mark.parametrize("allowed", [True, False])
+def test_business_log_preflight_only_on_refusal(
+    isolated_runtime, business_http, path, action, allowed
+):
+    env, state = isolated_runtime, business_http
+    if allowed:
+        business_grant(
+            env,
+            "assistant.generate",
+            "documents.upload",
+            "documents.read",
+            "documents.ask",
+        )
+    context = choose(env, state.token)
+    response = state.client.post(
+        "/business/check",
+        headers={"X-Eporedia-Context": str(context), "X-Eporedia-Operation": path},
+    )
+    assert response.status_code == (204 if allowed else 403)
+    assert not state.calls
+    assert [(r.action, r.outcome) for r in business_events(env)] == (
+        [] if allowed else [(action, "denied")]
+    )
+
+
+def test_business_log_failed_switch_does_not_store_requested_company(
+    isolated_runtime, business_http
+):
+    env, state = isolated_runtime, business_http
+    context = choose(env, state.token)
+    unknown = uuid4()
+    response = state.client.post(
+        "/business/select",
+        headers={
+            "X-Eporedia-Context": str(context),
+            "X-Eporedia-Company": str(unknown),
+        },
+    )
+    assert response.status_code == 403
+    (event,) = business_events(env)
+    assert event.action == "company.select" and event.outcome == "denied"
+    assert event.company_id == event.resource_id == env.ids.a
+    assert str(unknown) not in str(vars(event))
+
+
+def test_business_log_unselected_and_stale_contexts_never_receive_events(
+    isolated_runtime, business_http
+):
+    env, state = isolated_runtime, business_http
+    initial = company_options(env.runtime, state.token)[0]["context"]
+    assert (
+        state.client.post(
+            "/business/select",
+            headers={"X-Eporedia-Context": initial, "X-Eporedia-Company": str(uuid4())},
+        ).status_code
+        == 403
+    )
+    a = choose(env, state.token)
+    b = choose(env, state.token, env.ids.b)
+    for context in (initial, a, str(uuid4())):
+        assert (
+            state.client.post(
+                "/generate", headers={"X-Eporedia-Context": str(context)}, json={}
+            ).status_code
+            == 403
+        )
+    assert not business_events(env)
+    assert (
+        state.client.post(
+            "/generate", headers={"X-Eporedia-Context": str(b)}, json={}
+        ).status_code
+        == 403
+    )
+    (event,) = business_events(env)
+    assert event.company_id == event.resource_id == env.ids.b
+
+
+def test_business_log_invalid_body_not_a_success(isolated_runtime, business_http):
+    env, state = isolated_runtime, business_http
+    business_grant(env, "assistant.generate")
+    context = choose(env, state.token)
+    response = state.client.post(
+        "/generate",
+        headers={"X-Eporedia-Context": str(context)},
+        json="private invalid body",
+    )
+    assert response.status_code == 422
+    assert not business_events(env) and not state.calls
+
+
+def test_business_log_write_failure_blocks_answer(isolated_runtime, business_http):
+    env, state = isolated_runtime, business_http
+    business_grant(env, "assistant.generate")
+    context = choose(env, state.token)
+    with env.owner.begin() as conn:
+        conn.exec_driver_sql(
+            "ALTER TABLE audit_events ADD CONSTRAINT lab_outage CHECK (action <> 'assistant.generate')"
+        )
+    response = state.client.post(
+        "/generate", headers={"X-Eporedia-Context": str(context)}, json={}
+    )
+    assert response.status_code == 503
+    assert len(state.calls) == 1 and "private result" not in response.text
+    assert not business_events(env)
+
+
+@pytest.mark.parametrize("change", ["switch", "grant"])
+def test_business_log_rechecks_authority_before_commit(
+    isolated_runtime, business_http, monkeypatch, change
+):
+    import backend.app.business_app as business
+
+    env, state = isolated_runtime, business_http
+    business_grant(env, "assistant.generate")
+    context = choose(env, state.token)
+    original = business.record_business_access
+
+    def intercepted(*args, **kwargs):
+        if not kwargs.get("denied"):
+            if change == "switch":
+                choose(env, state.token, env.ids.b)
+            else:
+                business_grant(env, "documents.read")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(business, "record_business_access", intercepted)
+    response = state.client.post(
+        "/generate", headers={"X-Eporedia-Context": str(context)}, json={}
+    )
+    assert response.status_code == 403
+    assert len(state.calls) == 1 and "private result" not in response.text
+    assert not business_events(env)
+
+
+@pytest.mark.parametrize(
+    "action,scope",
+    [
+        ("assistant.generate", "none"),
+        ("assistant.generate", "site"),
+        ("documents.upload", "partial"),
+        ("documents.ask", "partial"),
+        ("assistant.check", "company"),
+        ("company.select", "company"),
+        ("arbitrary", "company"),
+    ],
+)
+def test_business_log_sql_rejects_forged_success(isolated_runtime, action, scope):
+    env = isolated_runtime
+    if scope == "site":
+        business_grant(env, "assistant.generate", role=env.ids.mover)
+    elif scope == "partial":
+        business_grant(env, "documents.upload")
+    elif scope == "company":
+        business_grant(
+            env,
+            "assistant.generate",
+            "documents.upload",
+            "documents.read",
+            "documents.ask",
+        )
+    token = login_as_marta(env)
+    context = choose(env, token)
+    with pytest.raises(PermissionError):
+        record_business_access(env.runtime, token, context, action)
+    assert not business_events(env)
+
+
+def test_business_log_function_is_private(isolated_runtime):
+    env = isolated_runtime
+    with env.owner.connect() as conn:
+        row = conn.execute(sa.text("""
+            SELECT p.prosecdef, p.proconfig,
+                EXISTS (SELECT 1 FROM aclexplode(p.proacl) a
+                WHERE a.grantee=0 AND a.privilege_type='EXECUTE')
+            FROM pg_proc p WHERE oid='audit_business_event(bytea,uuid,text,boolean)'::regprocedure
+        """)).one()
+        assert row[0] and "search_path=pg_catalog, pg_temp" in row[1] and not row[2]
+
+
+def test_business_log_downgrade_preserves_history(migrated):
+    conn, cfg = migrated
+    company = uuid4()
+    conn.execute(
+        sa.insert(AuditEvent).values(
+            company_id=company,
+            user_id=uuid4(),
+            resource_id=company,
+            action="assistant.generate",
+            outcome="success",
+        )
+    )
+    with (
+        pytest.raises(IntegrityError, match="ck_audit_before_business"),
+        conn.begin_nested(),
+    ):
+        command.downgrade(cfg, "0015")
+    assert conn.scalar(sa.select(AuditEvent.action)) == "assistant.generate"

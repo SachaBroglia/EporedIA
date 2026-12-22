@@ -27,6 +27,7 @@ PRIVATE_AUTH_TABLES = ("auth_login_attempts", "auth_sessions")
 PRIVATE_TABLES = (*PRIVATE_AUTH_TABLES, "audit_events", "auth_events")
 AUDIT_FUNCTIONS = (
     "audit_recent(bytea, uuid)",
+    "audit_business_event(bytea, uuid, text, boolean)",
     "audit_archive_event(bytea, uuid, text, boolean, uuid, uuid, uuid)",
 )
 AUTH_FUNCTIONS = (

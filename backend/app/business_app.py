@@ -28,7 +28,7 @@ from backend.app.auth.http import (
     _same_origin,
 )
 from backend.app.auth.provider import _https_origin
-from backend.app.db.audit import record_archive_access
+from backend.app.db.audit import record_archive_access, record_business_access
 from backend.app.db.business_access import (
     REQUIRED,
     InvalidSession,
@@ -40,6 +40,11 @@ from backend.app.db.runtime import runtime_engine, verify_runtime
 
 CONTEXT = "x-eporedia-context"
 COMPANY = "x-eporedia-company"
+BUSINESS_ACTION = {
+    "/generate": ("assistant.generate", "assistant.check"),
+    "/documents/upload": ("documents.upload", "documents.upload_check"),
+    "/rag/ask": ("documents.ask", "documents.ask_check"),
+}
 
 
 def _uuid(request: Request, header: str) -> UUID:
@@ -101,6 +106,17 @@ def protect_business_api(
                 )
                 raise
 
+    @asynccontextmanager
+    async def business_operation(token, context, action, operation):
+        with admission.reserve(operation):
+            try:
+                yield
+            except PermissionError:
+                await run_in_threadpool(
+                    record_business_access, engine, token, context, action, denied=True
+                )
+                raise
+
     async def dispatch(request: Request, call_next):
         path = request.scope["path"]
         if request.scope.get("root_path") or request.scope["query_string"]:
@@ -134,7 +150,9 @@ def protect_business_api(
         context = _uuid(request, CONTEXT)
         if path == "/business/select":
             company = _uuid(request, COMPANY)
-            with admission.reserve(AuthOperation.SELECT_COMPANY):
+            async with business_operation(
+                token, context, "company.select", AuthOperation.SELECT_COMPANY
+            ):
                 new = await run_in_threadpool(
                     select_company, engine, token, context, company
                 )
@@ -145,7 +163,9 @@ def protect_business_api(
             operations = request.headers.getlist("x-eporedia-operation")
             if len(operations) != 1 or operations[0] not in REQUIRED:
                 return _error(403)
-            with admission.reserve(AuthOperation.SESSION):
+            async with business_operation(
+                token, context, BUSINESS_ACTION[operations[0]][1], AuthOperation.SESSION
+            ):
                 await run_in_threadpool(
                     authorize, engine, token, context, operations[0]
                 )
@@ -181,7 +201,8 @@ def protect_business_api(
                     request, engine, archive_store, token, context
                 )
         # Admission runs before the inner app reads JSON or multipart input.
-        with admission.reserve(AuthOperation.BUSINESS):
+        action = BUSINESS_ACTION[path][0]
+        async with business_operation(token, context, action, AuthOperation.BUSINESS):
             decision = await run_in_threadpool(authorize, engine, token, context, path)
             request.state.business = decision
             request.scope["headers"] = [
@@ -193,15 +214,18 @@ def protect_business_api(
             # These endpoints produce complete JSON responses before the first
             # response header. No database connection is held across model work.
             current = await run_in_threadpool(authorize, engine, token, context, path)
-        if current != decision:
-            return _error(403)
-        if response.status_code >= 400:
-            return _error(response.status_code)
-        if (
-            response.status_code != 200
-            or response.headers.get("content-type") != "application/json"
-        ):
-            return _error(502)
+            if current != decision:
+                raise PermissionError
+            if response.status_code >= 400:
+                return _error(response.status_code)
+            if (
+                response.status_code != 200
+                or response.headers.get("content-type") != "application/json"
+            ):
+                return _error(502)
+            await run_in_threadpool(
+                record_business_access, engine, token, context, action
+            )
         return response
 
     @app.middleware("http")

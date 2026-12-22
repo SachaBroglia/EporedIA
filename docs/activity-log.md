@@ -1,4 +1,4 @@
-# Activity log | 6.43C
+# Activity log | 6.43D
 
 Migration `0013` adds a private PostgreSQL activity log. No audit route,
 browser view, agent connector or export is enabled by this change.
@@ -56,6 +56,43 @@ routes, malformed input, rate limits and processing failures are outside
 these events. Never attribute a stale response to a newly selected company.
 Direct calls to internal helpers outside the HTTP listener do not produce
 these release events.
+
+## Protected business operations
+
+Migration `0016` covers the existing temporary-input business API.
+
+| Operation | Event | Recorded outcome |
+| --- | --- | --- |
+| `/generate` | `assistant.generate` | Success or scoped denial |
+| `/documents/upload` | `documents.upload` | Success or scoped denial |
+| `/rag/ask` | `documents.ask` | Success or scoped denial |
+| `/business/check` | `assistant.check`, `documents.upload_check`, `documents.ask_check` | Scoped denial only |
+| `/business/select` | `company.select` | Successful selection or scoped denial |
+
+The business listener commits a successful operation event only after the
+existing JSON response is ready and the caller's authority is rechecked.
+The database recorder also locks and validates the live session, user,
+company and membership and requires all company-wide operation grants.
+The connection is released during model work. If the final audit write
+fails, the protected response is withheld. Success records authorization of
+a release, without guaranteeing that the network delivered the response.
+Retries may produce separate events for separate requests.
+
+Permission refusals after admission are recorded only with a live selected
+company and its exact current context. A failed company switch is attributed
+to the existing selection, without recording the requested target. Initial
+selection failures, stale contexts, revoked sessions and earlier HTTP
+rejections cannot nominate a company. Successful preflights, company
+option lists, malformed inputs, processing errors and health checks do not
+generate these events. A write failure can replace a refusal with a generic
+service error. No prompt, temporary document text, response, filename,
+header value, session identifier or client-supplied identity is recorded.
+The resource is the current company UUID and the site is absent.
+
+The fixed recorder has no generic resource or user parameter. Direct
+internal authorization checks are not HTTP release events. A trusted
+application caller reports the outcome and the runtime cannot read or edit
+stored events. Reapply restricted runtime grants after the migration.
 
 ## Authentication events
 
@@ -128,6 +165,7 @@ bash scripts/dev_database.sh
 python -m scripts.backup_lab
 ```
 
+Migration 0016 refuses downgrade when new business events exist.
 Migration 0015 refuses downgrade when authentication history exists.
 Migration 0014 refuses downgrade when archive access events exist.
 Migration 0013 refuses to discard a nonempty log. Preserve the database and
@@ -137,7 +175,7 @@ both logs and continue to exclude session and login attempt rows. See the
 
 ## Remaining work
 
-Extend coverage to earlier HTTP rejections, other business operations,
-exports, approvals and corrections. Define retention, independent
+Extend coverage to earlier HTTP rejections, future business operations,
+exports, approvals and corrections when those workflows exist. Define retention, independent
 monitoring, audit access review and safe handling of failures before production.
 Any future browser surface needs authorization and stale-response tests.

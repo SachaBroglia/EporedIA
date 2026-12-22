@@ -71,3 +71,17 @@ def record_archive_access(
                 if denied:
                     return
                 raise PermissionError
+
+
+def record_business_access(
+    engine: Engine, token: str, context: UUID, action: str, *, denied: bool = False
+) -> None:
+    """Commit a scoped decision before releasing the protected JSON response."""
+    with verified_session(engine, token) as (session, digest, _):
+        session.execute(sa.text("SET LOCAL statement_timeout = '5s'"))
+        recorded = session.scalar(
+            sa.text("SELECT audit_business_event(:token, :context, :action, :denied)"),
+            {"token": digest, "context": context, "action": action, "denied": denied},
+        )
+        if recorded is not True and not denied:
+            raise PermissionError

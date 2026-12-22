@@ -379,7 +379,11 @@ class AuditEvent(Base):
             "(action IN ('archive.download','archive.ask') AND outcome = 'success') OR "
             "(action IN ('archive.list','archive.download','archive.ask','archive.upload',"
             "'archive.read_check','archive.upload_check') AND outcome = 'denied' "
-            "AND resource_id = company_id AND site_id IS NULL)",
+            "AND resource_id = company_id AND site_id IS NULL) OR "
+            "(action IN ('assistant.generate','documents.upload','documents.ask') "
+            "AND outcome IN ('success','denied') AND resource_id = company_id AND site_id IS NULL) OR "
+            "(action IN ('assistant.check','documents.upload_check','documents.ask_check','company.select') "
+            "AND outcome = 'denied' AND resource_id = company_id AND site_id IS NULL)",
             name="ck_audit_event_shape",
         ),
         sa.Index("ix_audit_company_time", "company_id", "occurred_at", "id"),

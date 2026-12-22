@@ -201,6 +201,11 @@ def seed(work, root, keys):
                     RolePermission(
                         company_id=cid, role_id=role.id, permission_code="archive.read"
                     ),
+                    RolePermission(
+                        company_id=cid,
+                        role_id=role.id,
+                        permission_code="assistant.generate",
+                    ),
                     RoleAssignment(
                         company_id=cid,
                         role_id=role.id,
@@ -255,7 +260,13 @@ def exercise_archive_access(runtime, store, token):
     from backend.app.db.business_access import company_options
 
     origin = "https://lab.invalid"
-    app = protect_business_api(FastAPI(), runtime, origin, archive_store=store)
+    api = FastAPI()
+
+    @api.post("/generate")
+    def synthetic_answer():
+        return {"answer": "Synthetic recovery test"}
+
+    app = protect_business_api(api, runtime, origin, archive_store=store)
     with TestClient(app, base_url=origin) as client:
         client.headers.update({"Origin": origin, "Cookie": f"{SESSION_COOKIE}={token}"})
         companies = company_options(runtime, token)
@@ -276,6 +287,13 @@ def exercise_archive_access(runtime, store, token):
             check(
                 page.status_code == 200 and page.json()["company_id"] == company["id"]
             )
+            reply = client.post("/generate", headers=headers, json={})
+            check(
+                reply.status_code == 200
+                and reply.json()["answer"] == "Synthetic recovery test"
+            )
+            refused = client.post("/rag/ask", headers=headers, json={})
+            check(refused.status_code == 403)
             (doc,) = page.json()["documents"]
             denied = client.post(
                 "/archive/download",
@@ -350,10 +368,10 @@ def restore_database(work, pg, dump):
         versions = conn.scalars(
             sa.text("SELECT version_num FROM public.alembic_version")
         ).all()
-        if versions in (["0012"], ["0013"], ["0014"]):
+        if versions in (["0012"], ["0013"], ["0014"], ["0015"]):
             cfg = Config("alembic.ini")
             cfg.attributes["connection"] = conn
-            command.upgrade(cfg, "0015")
+            command.upgrade(cfg, "0016")
             grant_runtime_reads(conn, schema="public", role=RUNTIME)
     with connect(work, TARGET) as db:
         check(db.execute("SELECT count(*) FROM auth_sessions").fetchone() == (0,))
@@ -442,6 +460,23 @@ def rehearse(work, pg):
                 )
             }
         )
+        business = db.execute(
+            "SELECT company_id, action, outcome, user_id, resource_id, site_id "
+            "FROM audit_events WHERE action IN ('assistant.generate','documents.ask')"
+        ).fetchall()
+        check(len(business) == 4)
+        check(
+            set(business)
+            == {
+                (cid, action, outcome, user_id, cid, None)
+                for cid in {ref.company_id for ref in expected}
+                for action, outcome in (
+                    ("assistant.generate", "success"),
+                    ("documents.ask", "denied"),
+                )
+            }
+        )
+    print("OK — operazioni business e rifiuti recuperati per entrambe le aziende.")
     print("OK — registro recuperato senza duplicare gli eventi di archivio.")
     print(
         "OK — letture del catalogo e download negati verificati per entrambe le aziende."
