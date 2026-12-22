@@ -650,7 +650,8 @@ python -m pytest -v
 | Synthetic AI evaluation | 53 |
 | Local AI benchmark harness | 32 |
 | RAG source guard | 60 |
-| Total | 758 |
+| Deterministic delivery quantity comparison | 64 |
+| Total | 822 |
 
 Tests cover:
 
@@ -1047,6 +1048,7 @@ German and Portuguese.
 - [x] [Versioned synthetic AI evaluation corpus and deterministic screening](docs/ai-evaluation.md)
 - [x] [Local AI benchmark harness with model identity and reproducible reports](docs/ai-evaluation.md#local-model-benchmark-644b)
 - [x] [RAG source instruction screening and guarded literal invoice extraction](docs/rag-source-guard.md)
+- [x] [Deterministic delivery quantity comparison with dual source citations](docs/rag-quantity-comparison.md)
 - [x] Daily backup scheduling, duplicate prevention and safe retention preview
 - [x] Disposable Keycloak integration environment
 - [x] Full-stack authentication validation with HTTPS, PostgreSQL and Chromium

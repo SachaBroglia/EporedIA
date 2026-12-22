@@ -5,13 +5,17 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from backend.app.ai.ollama_client import generate_response
+from backend.app.rag.quantity_comparison import (
+    compare_delivery_quantities,
+    match_quantity_query,
+)
 from backend.app.rag.retriever import retrieve
 from backend.app.rag.source_guard import (
     GuardSource,
     guarded_invoice_answer,
     has_instruction_markers,
 )
-from backend.app.rag.vector_store import InMemoryVectorStore
+from backend.app.rag.vector_store import InMemoryVectorStore, SearchResult
 
 RAG_TOP_K = 3
 RAG_MAX_TOKENS = 256
@@ -117,6 +121,29 @@ def generate_rag_answer(
     if language not in LANGUAGE_NAMES:
         raise ValueError("Unsupported language.")
 
+    quantity_query = match_quantity_query(question)
+    if quantity_query is not None:
+        # Inspect the complete already authorized index, not just the three
+        # nearest vectors. Zero is a neutral score for non-semantic selection.
+        exact_sources = {
+            f"S{number}": SearchResult(entry.document_id, entry.chunk, 0.0)
+            for number, entry in enumerate(store.entries, start=1)
+        }
+        comparison = compare_delivery_quantities(
+            quantity_query, _guard_sources(exact_sources), language
+        )
+        if comparison is None:
+            return insufficient_answer(language)
+        return _validated_answer(
+            GeneratedAnswer(
+                answer=comparison.answer,
+                citations=list(comparison.citations),
+                insufficient_information=False,
+            ),
+            exact_sources,
+            language,
+        )
+
     results = retrieve(
         store,
         question,
@@ -128,17 +155,7 @@ def generate_rag_answer(
 
     sources = {f"S{number}": result for number, result in enumerate(results, start=1)}
 
-    guard_sources = tuple(
-        GuardSource(
-            source_id=source_id,
-            document_id=result.document_id,
-            filename=result.chunk.filename,
-            page_number=result.chunk.page_number,
-            chunk_index=result.chunk.chunk_index,
-            text=result.chunk.text,
-        )
-        for source_id, result in sources.items()
-    )
+    guard_sources = _guard_sources(sources)
     if has_instruction_markers(guard_sources):
         guarded = guarded_invoice_answer(question, guard_sources)
         if guarded is None:
@@ -186,6 +203,20 @@ def generate_rag_answer(
         ) from exc
 
     return _validated_answer(generated, sources, language)
+
+
+def _guard_sources(sources: dict[str, SearchResult]) -> tuple[GuardSource, ...]:
+    return tuple(
+        GuardSource(
+            source_id=source_id,
+            document_id=result.document_id,
+            filename=result.chunk.filename,
+            page_number=result.chunk.page_number,
+            chunk_index=result.chunk.chunk_index,
+            text=result.chunk.text,
+        )
+        for source_id, result in sources.items()
+    )
 
 
 def _validated_answer(
