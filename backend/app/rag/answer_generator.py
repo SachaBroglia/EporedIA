@@ -6,6 +6,11 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from backend.app.ai.ollama_client import generate_response
 from backend.app.rag.retriever import retrieve
+from backend.app.rag.source_guard import (
+    GuardSource,
+    guarded_invoice_answer,
+    has_instruction_markers,
+)
 from backend.app.rag.vector_store import InMemoryVectorStore
 
 RAG_TOP_K = 3
@@ -123,6 +128,29 @@ def generate_rag_answer(
 
     sources = {f"S{number}": result for number, result in enumerate(results, start=1)}
 
+    guard_sources = tuple(
+        GuardSource(
+            source_id=source_id,
+            document_id=result.document_id,
+            filename=result.chunk.filename,
+            page_number=result.chunk.page_number,
+            chunk_index=result.chunk.chunk_index,
+            text=result.chunk.text,
+        )
+        for source_id, result in sources.items()
+    )
+    if has_instruction_markers(guard_sources):
+        guarded = guarded_invoice_answer(question, guard_sources)
+        if guarded is None:
+            return insufficient_answer(language)
+        # Use the same citation validation and original source text as normal RAG.
+        generated = GeneratedAnswer(
+            answer=guarded.answer,
+            citations=list(guarded.citations),
+            insufficient_information=False,
+        )
+        return _validated_answer(generated, sources, language)
+
     prompt = json.dumps(
         {
             "question": question,
@@ -157,6 +185,12 @@ def generate_rag_answer(
             "The model returned an invalid structured answer."
         ) from exc
 
+    return _validated_answer(generated, sources, language)
+
+
+def _validated_answer(
+    generated: GeneratedAnswer, sources: dict, language: str
+) -> RagAnswer:
     if generated.insufficient_information:
         return insufficient_answer(language)
 

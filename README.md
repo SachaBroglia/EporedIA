@@ -649,7 +649,8 @@ python -m pytest -v
 | Encrypted backup export | 23 |
 | Synthetic AI evaluation | 53 |
 | Local AI benchmark harness | 32 |
-| Total | 698 |
+| RAG source guard | 60 |
+| Total | 758 |
 
 Tests cover:
 
@@ -1045,6 +1046,7 @@ German and Portuguese.
 - [x] [Multilingual company activity log with restricted review and local filters](docs/activity-log.md#company-activity-view)
 - [x] [Versioned synthetic AI evaluation corpus and deterministic screening](docs/ai-evaluation.md)
 - [x] [Local AI benchmark harness with model identity and reproducible reports](docs/ai-evaluation.md#local-model-benchmark-644b)
+- [x] [RAG source instruction screening and guarded literal invoice extraction](docs/rag-source-guard.md)
 - [x] Daily backup scheduling, duplicate prevention and safe retention preview
 - [x] Disposable Keycloak integration environment
 - [x] Full-stack authentication validation with HTTPS, PostgreSQL and Chromium
