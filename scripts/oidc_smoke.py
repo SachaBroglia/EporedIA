@@ -337,6 +337,7 @@ def database(subject):
                                 "documents.upload",
                                 "documents.read",
                                 "documents.ask",
+                                "audit.read",
                             )
                         ],
                     )

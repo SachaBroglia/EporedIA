@@ -88,3 +88,21 @@ authorized input validation. These checks cover the actual authentication,
 proxy and authorization path. They do not measure actual model accuracy,
 successful document retrieval or production deployment readiness.
 The lab continues to remove its temporary provider and database schema.
+
+
+## Company activity log (Phase 6.43F)
+
+The disposable Alfa Demo role also receives company-wide `audit.read`.
+Beta Demo still has no grants. The real browser flow records a successful
+assistant request and a denied company selection, opens the activity log,
+checks that all returned events belong to Alfa, and exercises the localized
+outcome filter, identifier search, expanded details, and refresh. The
+denied selection never exposes its unverified target identifier.
+
+Switching to Beta while the activity page is open removes the log and menu
+entry. The direct page reload is denied, both the previous and Beta contexts
+are refused by the API, and a fresh Alfa selection can open the log again.
+Anonymous and logged-out reviews are denied. Both languages run these checks.
+
+Use the same full laboratory command described above. These checks are
+separate from the standard CI count and use only temporary synthetic data.

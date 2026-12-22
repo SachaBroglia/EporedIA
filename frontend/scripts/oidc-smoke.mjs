@@ -5,8 +5,9 @@ import { readFileSync } from "node:fs";
 import { createServer } from "node:https";
 import { join } from "node:path";
 import { once } from "node:events";
+import { randomUUID } from "node:crypto";
 import next from "next";
-import { chromium } from "@playwright/test";
+import { chromium, expect } from "@playwright/test";
 
 const { folder, pins, passwords } = JSON.parse(readFileSync(0, "utf8"));
 const origin = "https://localhost:3443";
@@ -16,6 +17,7 @@ const routes = new Set([
   "/api/auth/session", "/api/auth/logout", "/favicon.ico",
   "/it/assistant", "/en/assistant", "/it/documents", "/en/documents",
   "/api/business/companies", "/api/business/select", "/api/generate", "/api/rag/ask",
+  "/it/activity", "/en/activity", "/api/audit/recent",
 ]);
 const mark = (message) => console.log("LAB: " + message);
 const app = next({ dev: false, hostname: "localhost", port: 3443 });
@@ -75,6 +77,112 @@ async function documentStatus(page, companyContext) {
   }, companyContext);
 }
 
+async function reviewStatus(page, companyContext) {
+  return page.evaluate(async (value) => {
+    const headers = {};
+    if (value) headers["X-Eporedia-Context"] = value;
+    const reply = await fetch("/api/audit/recent", { method: "POST", headers });
+    return reply.status;
+  }, companyContext);
+}
+
+async function activityWorkflow(page, locale, current, picker, confirm) {
+  const title = locale === "it" ? "Registro attività" : "Activity log";
+  const link = page.locator(`#app-navigation a[href="/${locale}/activity"]`);
+  const table = page.getByRole("table", { name: title, exact: true });
+  const deniedMessage = page.getByText(locale === "it" ?
+    "Non hai i permessi necessari per questo modulo." :
+    "You do not have the required permissions for this module.", { exact: true });
+  const unknown = randomUUID();
+  const refused = await page.evaluate(async ({ context, unknown }) => {
+    const reply = await fetch("/api/business/select", {
+      method: "POST",
+      headers: { "X-Eporedia-Context": context, "X-Eporedia-Company": unknown },
+    });
+    return reply.status;
+  }, { context: current.context, unknown });
+  assert.equal(refused, 403);
+  mark(locale + " — apertura registro attività");
+  const [response] = await Promise.all([
+    page.waitForResponse((reply) => reply.url() === origin + "/api/audit/recent" &&
+      reply.request().method() === "POST"),
+    page.goto(origin + "/" + locale + "/activity").then((reply) => {
+      mark(locale + " — pagina registro HTTP " + (reply?.status() ?? "assente"));
+      return reply;
+    }),
+  ]);
+  mark(locale + " — API registro HTTP " + response.status());
+  assert.equal(response.status(), 200);
+  assert.match(response.headers()["cache-control"] ?? "", /(?:^|,\s*)no-store(?:\s*,|$)/i);
+  const data = await response.json();
+  assert.equal(data.context, current.context);
+  assert.ok(data.events.length > 0 && data.events.length <= 50);
+  assert.ok(data.events.every((row) => row.company_id === current.id));
+  assert.ok(!JSON.stringify(data).includes(unknown));
+  assert.ok(data.events.some((row) => row.action === "assistant.generate" &&
+    row.outcome === "success"));
+  const rejected = data.events.find((row) => row.action === "company.select" &&
+    row.outcome === "denied");
+  assert.ok(rejected && rejected.resource_id === current.id);
+  mark(locale + " — contenuto e isolamento risposta verificati");
+  await link.waitFor();
+  await table.waitFor();
+  mark(locale + " — tabella visibile");
+  await page.getByRole("button", {
+    name: locale === "it" ? /^Negate\b/ : /^Denied\b/,
+  }).click();
+  await page.getByRole("searchbox").fill(rejected.id);
+  await expect(table.locator("tbody tr")).toHaveCount(1);
+  mark(locale + " — filtro esito e ricerca per ID verificati");
+  await table.getByRole("button", { expanded: false }).click();
+  await table.getByText(rejected.id, { exact: true }).waitFor();
+  await expect(table.getByText(current.id, { exact: true }).first()).toBeVisible();
+  mark(locale + " — dettaglio evento verificato");
+  await page.getByRole("searchbox").fill("no-synthetic-match");
+  await expect(page.getByRole("status").filter({
+    hasText: locale === "it" ? "Nessun evento corrisponde ai filtri." :
+      "No events match these filters.",
+  })).toBeVisible();
+  await expect(table).toHaveCount(0);
+  await page.getByRole("button", { name: locale === "it" ? "Azzera filtri" : "Clear filters" }).click();
+  await table.waitFor();
+  mark(locale + " — azzeramento filtri verificato");
+  const [refresh] = await Promise.all([
+    page.waitForResponse((reply) => reply.url() === origin + "/api/audit/recent"),
+    page.getByRole("button", { name: locale === "it" ? "Aggiorna" : "Refresh", exact: true }).click(),
+  ]);
+  mark(locale + " — aggiornamento registro HTTP " + refresh.status());
+  assert.equal(refresh.status(), 200);
+  assert.ok((await refresh.json()).events.some((row) => row.action === "audit.read" &&
+    row.outcome === "success"));
+  await table.waitFor();
+  mark(locale + " — eventi, dettagli, filtri e consultazioni verificati");
+
+  await picker.selectOption({ label: "Beta Demo" });
+  await confirm.click();
+  await deniedMessage.waitFor();
+  await expect(table).toHaveCount(0);
+  await expect(link).toHaveCount(0);
+  mark(locale + " — schermata rimossa al cambio azienda");
+  const beta = (await choices(page)).find((item) => item.selected);
+  assert.equal(beta.name, "Beta Demo");
+  assert.equal(await reviewStatus(page, current.context), 403);
+  assert.equal(await reviewStatus(page, beta.context), 403);
+  await page.reload();
+  await deniedMessage.waitFor();
+  await expect(table).toHaveCount(0);
+  await expect(link).toHaveCount(0);
+  await picker.selectOption({ label: "Alfa Demo" });
+  await confirm.click();
+  await table.waitFor();
+  const restored = (await choices(page)).find((item) => item.selected);
+  assert.equal(restored.id, current.id);
+  assert.notEqual(restored.context, current.context);
+  assert.equal(await reviewStatus(page, current.context), 403);
+  mark(locale + " — isolamento registro, URL diretta e contesto obsoleto verificati");
+  return restored.context;
+}
+
 async function workspace(page, locale, account) {
   const assistant = origin + "/" + locale + "/assistant";
   const confirm = page.getByRole("button", { name: locale === "it" ? "Conferma azienda" : "Confirm company", exact: true });
@@ -95,6 +203,7 @@ async function workspace(page, locale, account) {
   const current = (await choices(page)).find((item) => item.selected);
   assert.equal(current.name, "Alfa Demo");
   assert.ok(current.permissions.includes("assistant.generate"));
+  assert.ok(current.permissions.includes("audit.read"));
   await page.locator(`#app-navigation a[href="/${locale}/assistant"]`).waitFor();
   await page.locator(`#app-navigation a[href="/${locale}/documents"]`).waitFor();
   await input.fill("Synthetic question");
@@ -137,8 +246,9 @@ async function workspace(page, locale, account) {
   const badDocument = await documentStatus(page, restored.context);
   assert.ok([415, 422].includes(badDocument));
   mark(locale + " — validazione documento nel contesto autorizzato");
+  const finalContext = await activityWorkflow(page, locale, restored, picker, confirm);
   await page.goto(account);
-  return restored.context;
+  return finalContext;
 }
 
 async function flow(browser, locale, user) {
@@ -160,6 +270,7 @@ async function flow(browser, locale, user) {
     await signIn.waitFor();
     assert.equal(await askStatus(page, null), 401);
     assert.equal(await documentStatus(page, null), 401);
+    assert.equal(await reviewStatus(page, null), 401);
     await signIn.click();
     await page.waitForURL((url) => url.origin === provider &&
       url.pathname === "/realms/eporedia-lab/protocol/openid-connect/auth");
@@ -202,6 +313,7 @@ async function flow(browser, locale, user) {
     await signIn.waitFor();
     assert.equal(await askStatus(page, previousContext), 401);
     assert.equal(await documentStatus(page, previousContext), 401);
+    assert.equal(await reviewStatus(page, previousContext), 401);
     mark(locale + " — logout e blocco API confermati");
   } finally {
     await context.close();
@@ -228,9 +340,11 @@ try {
   await flow(browser, "it", "ospite");
   mark("OK — controllo browser completato");
   process.exitCode = 0;
-} catch {
+} catch (error) {
   // Avoid printing browser errors, which may contain callback URLs or tokens.
-  mark("Controllo non superato");
+  const category = error?.name === "TimeoutError" ? "attesa scaduta" :
+    error?.name === "AssertionError" ? "asserzione fallita" : "controllo browser fallito";
+  mark("Controllo non superato (" + category + ")");
   process.exitCode = 1;
 } finally {
   await browser?.close();
