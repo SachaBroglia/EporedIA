@@ -647,7 +647,8 @@ python -m pytest -v
 | Persistent backup management | 29 |
 | Automated backup scheduling and retention | 26 |
 | Encrypted backup export | 23 |
-| Total | 613 |
+| Synthetic AI evaluation | 53 |
+| Total | 666 |
 
 Tests cover:
 
@@ -1041,6 +1042,7 @@ German and Portuguese.
 - [x] [Private authentication activity log](docs/activity-log.md#authentication-events)
 - [x] [Audited protected business operations and scoped permission refusals](docs/activity-log.md#protected-business-operations)
 - [x] [Multilingual company activity log with restricted review and local filters](docs/activity-log.md#company-activity-view)
+- [x] [Versioned synthetic AI evaluation corpus and deterministic screening](docs/ai-evaluation.md)
 - [x] Daily backup scheduling, duplicate prevention and safe retention preview
 - [x] Disposable Keycloak integration environment
 - [x] Full-stack authentication validation with HTTPS, PostgreSQL and Chromium
