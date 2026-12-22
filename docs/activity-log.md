@@ -1,7 +1,7 @@
-# Activity log | 6.43D
+# Activity log | 6.43E
 
-Migration `0013` adds a private PostgreSQL activity log. No audit route,
-browser view, agent connector or export is enabled by this change.
+The private PostgreSQL activity log has a read-only company view.
+Export and agent access are outside this release.
 
 ## What gets recorded
 
@@ -133,6 +133,28 @@ A crash before the separate commit can leave a gap.
 Reapply runtime grants after migration. The development database script
 does this automatically. Previous sessions and failures are not backfilled.
 
+## Company activity view
+
+Open `/it/activity` or `/en/activity` after signing in and selecting a
+company with a company-wide `audit.read` grant. The dashboard card and
+navigation entry follow that grant. Synthetic demo mode hides the view.
+The UI shows the company name and up to 50 recent events. It uses local
+time and a short user ID. Expand a row for full historical identifiers.
+A short prefix is a display hint and may match multiple users.
+
+Search by operation or ID and filter by outcome within this window.
+Filtering is local. Opening the view, refreshing it or returning from a
+hidden tab requests a new review. The previous review appears in the
+next result. Changing company unmounts the previous view. Old replies,
+mixed-company rows and unexpected fields are discarded. No browser
+persistence is used. Authentication history remains private.
+
+The bodyless POST to `/api/audit/recent` forwards only the authenticated
+session, origin metadata and current context to `/audit/recent` on the
+protected business listener. No company or site override is accepted.
+The listener uses the existing restricted review function. Review write
+failure withholds the result. No schema change or automatic grant is needed.
+
 ## Internal review
 
 The trusted server can call `recent_activity(engine, token, context)` from
@@ -178,4 +200,4 @@ both logs and continue to exclude session and login attempt rows. See the
 Extend coverage to earlier HTTP rejections, future business operations,
 exports, approvals and corrections when those workflows exist. Define retention, independent
 monitoring, audit access review and safe handling of failures before production.
-Any future browser surface needs authorization and stale-response tests.
+Keep authorization and stale-response tests for future browser features.

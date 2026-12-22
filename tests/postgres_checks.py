@@ -5804,3 +5804,124 @@ def test_business_log_downgrade_preserves_history(migrated):
     ):
         command.downgrade(cfg, "0015")
     assert conn.scalar(sa.select(AuditEvent.action)) == "assistant.generate"
+
+
+def audit_request(state, context, **options):
+    headers = {"X-Eporedia-Context": str(context), **options.pop("headers", {})}
+    return state.client.post("/audit/recent", headers=headers, **options)
+
+
+def test_review_http_company_only_and_logs_each_read(isolated_runtime, business_http):
+    env, state = isolated_runtime, business_http
+    business_grant(env, "audit.read")
+    choose(env, state.token, env.ids.b)
+    context = choose(env, state.token)
+    response = audit_request(state, context)
+    assert response.status_code == 200 and not state.calls
+    assert response.headers["cache-control"] == "no-store"
+    assert response.headers["x-eporedia-protected"] == "1"
+    assert set(response.json()) == {"context", "events"}
+    assert response.json()["context"] == str(context)
+    (event,) = response.json()["events"]
+    assert set(event) == {
+        "id",
+        "occurred_at",
+        "company_id",
+        "site_id",
+        "user_id",
+        "action",
+        "outcome",
+        "resource_id",
+    }
+    assert event["company_id"] == str(env.ids.a)
+    assert event["user_id"] == str(env.ids.marta)
+    assert event["action"] == "company.select"
+    assert state.token not in response.text and str(env.ids.b) not in response.text
+    second = audit_request(state, context).json()["events"]
+    assert [row["action"] for row in second] == ["audit.read", "company.select"]
+    assert sum(row.action == "audit.read" for row in audit_rows(env)) == 2
+
+
+@pytest.mark.parametrize("scope", ["none", "export", "site", "other"])
+def test_review_http_requires_company_read_grant(
+    isolated_runtime, business_http, scope
+):
+    env, state = isolated_runtime, business_http
+    if scope == "export":
+        business_grant(env, "audit.export")
+    elif scope != "none":
+        business_grant(
+            env,
+            "audit.read",
+            role=env.ids.mover if scope == "site" else env.ids.reviewer,
+        )
+    context = choose(env, state.token)
+    response = audit_request(state, context)
+    assert response.status_code == 403 and "events" not in response.json()
+    assert [(row.action, row.outcome) for row in audit_rows(env)] == [
+        ("company.select", "success"),
+        ("audit.read", "denied"),
+    ]
+
+
+@pytest.mark.parametrize("change", ["switch", "logout", "revision"])
+def test_review_http_rejects_stale_requests(isolated_runtime, business_http, change):
+    env, state = isolated_runtime, business_http
+    business_grant(env, "audit.read")
+    context = choose(env, state.token)
+    if change == "switch":
+        choose(env, state.token, env.ids.b)
+    elif change == "logout":
+        revoke_session(env.runtime, state.token)
+    else:
+        business_grant(env, "assistant.generate")
+    response = audit_request(state, context)
+    assert response.status_code == (401 if change == "logout" else 403)
+    assert "events" not in response.json()
+    assert all(row.action == "company.select" for row in audit_rows(env))
+
+
+@pytest.mark.parametrize(
+    "headers,status",
+    [
+        ({"Origin": "https://other.invalid"}, 403),
+        ({"X-Eporedia-Company": str(uuid4())}, 403),
+        ({"X-Eporedia-Site": str(uuid4())}, 400),
+        ({"X-Eporedia-Context": "bad"}, 403),
+        ({"Cookie": ""}, 401),
+    ],
+)
+def test_review_http_rejects_untrusted_inputs(
+    isolated_runtime, business_http, headers, status
+):
+    env, state = isolated_runtime, business_http
+    business_grant(env, "audit.read")
+    context = choose(env, state.token)
+    assert audit_request(state, context, headers=headers).status_code == status
+    assert len(audit_rows(env)) == 1 and not state.calls
+
+
+def test_review_http_no_body_query_or_get(isolated_runtime, business_http):
+    env, state = isolated_runtime, business_http
+    business_grant(env, "audit.read")
+    context = choose(env, state.token)
+    assert (
+        audit_request(state, context, json={"company": str(env.ids.b)}).status_code
+        == 400
+    )
+    assert audit_request(state, context, params={"q": "test"}).status_code == 400
+    assert state.client.get("/audit/recent").status_code == 404
+    assert len(audit_rows(env)) == 1
+
+
+def test_review_http_write_failure_withholds_history(isolated_runtime, business_http):
+    env, state = isolated_runtime, business_http
+    business_grant(env, "audit.read")
+    context = choose(env, state.token)
+    with env.owner.begin() as conn:
+        conn.exec_driver_sql(
+            "ALTER TABLE audit_events ADD CONSTRAINT lab_outage CHECK (action <> 'audit.read')"
+        )
+    response = audit_request(state, context)
+    assert response.status_code == 503 and "events" not in response.json()
+    assert "company.select" not in response.text and state.token not in response.text

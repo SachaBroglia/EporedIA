@@ -54,6 +54,7 @@ describe.each(["it", "en"] as const)("Company workspace (%s)", (locale) => {
     return <>
       {canAccess("assistant") && <a href={`/${locale}/assistant`}>Assistant menu</a>}
       {canAccess("documents") && <a href={`/${locale}/documents`}>Documents menu</a>}
+      {canAccess("activity") && <a href={`/${locale}/activity`}>Activity menu</a>}
       {canAccess("archive") && <a href={`/${locale}/archive`}>Archive menu</a>}
     </>;
   }
@@ -185,6 +186,27 @@ describe.each(["it", "en"] as const)("Company workspace (%s)", (locale) => {
     await screen.findByText(t.moduleDenied);
     expect(screen.queryByText("Archive menu")).toBeNull();
     expect(screen.queryByRole("textbox")).toBeNull();
+  });
+
+  it("allows log navigation with the company review permission", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(list(a, old, ["audit.read"])));
+    mount(false, "activity");
+    await screen.findByText("Activity menu");
+    expect(screen.getByRole("textbox")).toBeTruthy();
+  });
+
+  it("blocks an export-only user on the direct activity URL", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(list(a, old, ["audit.export"])));
+    mount(false, "activity");
+    await screen.findByText(t.moduleDenied);
+    expect(screen.queryByText("Activity menu")).toBeNull();
+    expect(screen.queryByRole("textbox")).toBeNull();
+  });
+
+  it("keeps activity hidden in the demo", () => {
+    mount(true, "activity");
+    expect(screen.getByText(t.moduleDenied)).toBeTruthy();
+    expect(screen.queryByText("Activity menu")).toBeNull();
   });
 
   it("never exposes persistent archive in synthetic demo mode", () => {

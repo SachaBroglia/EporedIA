@@ -697,10 +697,17 @@ and jsdom to validate user interface behavior.
 | Account panel | 10 |
 | Authentication proxy | 25 |
 | Business proxy | 14 |
-| Company workspace | 26 |
-| Archive proxy | 11 |
+| Company workspace | 34 |
+| Archive upload proxy | 11 |
 | Archive upload interface | 7 |
-| Total | 165 |
+| Archive catalog proxy | 10 |
+| Archive catalog and downloads | 16 |
+| Archive download proxy | 9 |
+| Archive AI proxy | 10 |
+| Archive AI interface | 8 |
+| Activity log proxy | 10 |
+| Activity log interface | 16 |
+| Total | 252 |
 
 Run the frontend tests from the repository root.
 
@@ -1033,6 +1040,7 @@ German and Portuguese.
 - [x] [Audited archive searches, downloads, AI comparisons and access denials](docs/activity-log.md#protected-archive-operations)
 - [x] [Private authentication activity log](docs/activity-log.md#authentication-events)
 - [x] [Audited protected business operations and scoped permission refusals](docs/activity-log.md#protected-business-operations)
+- [x] [Multilingual company activity log with restricted review and local filters](docs/activity-log.md#company-activity-view)
 - [x] Daily backup scheduling, duplicate prevention and safe retention preview
 - [x] Disposable Keycloak integration environment
 - [x] Full-stack authentication validation with HTTPS, PostgreSQL and Chromium

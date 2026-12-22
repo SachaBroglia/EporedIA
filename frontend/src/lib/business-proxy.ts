@@ -1,4 +1,5 @@
 /** Server-only transport primitives. Call only from server components/routes. */
+import { parseActivity } from "./activity-contract";
 import { parseAnswer, parseQuestion } from "./archive-ask-contract";
 import {
   COMPANY_HEADER, CONTEXT_HEADER, PROTECTED_HEADER, SESSION_COOKIE,
@@ -431,5 +432,33 @@ export async function proxyArchiveAsk(
     return archiveFail(error instanceof Error && error.name === "TimeoutError" ? 504 : 503);
   } finally {
     if (admitted) archiveInFlight -= 1;
+  }
+}
+
+/** One authenticated, bodyless read. Never forward a requested company or site. */
+export async function proxyActivity(request: Request, env: Env, send: Fetcher = fetch): Promise<Response> {
+  try {
+    const auth = credentials(request, env, true);
+    if (auth instanceof Response) return auth;
+    if ([COMPANY_HEADER, ARCHIVE_SITE_HEADER, "transfer-encoding", "content-encoding"]
+        .some((key) => request.headers.has(key)) ||
+        (request.headers.get("content-length") ?? "0") !== "0" ||
+        !await emptyDownloadBody(request)) return fail(403);
+    const context = auth.headers.get(CONTEXT_HEADER);
+    if (!context) return fail(403);
+    const upstream = await send(new URL("/audit/recent", auth.service),
+      requestOptions(request, auth.headers, 10000));
+    try {
+      const code = status(upstream, 200);
+      if (code !== 200) return fail(code);
+      if (upstream.headers.get("content-type")?.split(";")[0].trim() !== "application/json") return fail(503);
+      const events = parseActivity(await boundedJson(upstream, 32 * 1024), context);
+      if (!events) return fail(503);
+      return Response.json({ context, events }, { headers: {
+        "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+      } });
+    } finally { await discard(upstream); }
+  } catch (error) {
+    return fail(error instanceof Error && error.name === "TimeoutError" ? 504 : 503);
   }
 }

@@ -1,4 +1,5 @@
 import OverviewModules from "@/components/overview-modules";
+import { activityLabels } from "@/components/activity-labels";
 import { archiveLabels } from "@/components/archive-labels";
 import { notFound } from "next/navigation";
 
@@ -37,6 +38,12 @@ export default async function OverviewPage({
       title: archiveLabels[locale].title,
       description: archiveLabels[locale].description,
       href: `/${locale}/archive`,
+    },
+    {
+      id: "activity" as const,
+      title: activityLabels[locale].title,
+      description: activityLabels[locale].description,
+      href: `/${locale}/activity`,
     },
   ];
 

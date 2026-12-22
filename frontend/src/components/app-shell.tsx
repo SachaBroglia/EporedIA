@@ -13,6 +13,7 @@ import {
 } from "@/i18n";
 
 import { CompanySelector, useModuleAccess } from "./business-gate";
+import { activityLabels } from "./activity-labels";
 import { archiveLabels } from "./archive-labels";
 
 type AppShellProps = {
@@ -47,6 +48,10 @@ export default function AppShell({
     ...(canAccess("archive") ? [{
       label: archiveLabels[locale].title,
       href: `/${locale}/archive`,
+    }] : []),
+    ...(canAccess("activity") ? [{
+      label: activityLabels[locale].title,
+      href: `/${locale}/activity`,
     }] : []),
     {
       label: "Account",

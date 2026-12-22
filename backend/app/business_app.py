@@ -28,7 +28,11 @@ from backend.app.auth.http import (
     _same_origin,
 )
 from backend.app.auth.provider import _https_origin
-from backend.app.db.audit import record_archive_access, record_business_access
+from backend.app.db.audit import (
+    recent_activity,
+    record_archive_access,
+    record_business_access,
+)
 from backend.app.db.business_access import (
     REQUIRED,
     InvalidSession,
@@ -128,6 +132,7 @@ def protect_business_api(
             "/business/companies",
             "/business/select",
             "/business/check",
+            "/audit/recent",
             "/archive/upload",
             "/archive/check",
             "/archive/read-check",
@@ -172,6 +177,18 @@ def protect_business_api(
             return Response(status_code=204)
         if COMPANY in request.headers:
             return _error(403)
+        if path == "/audit/recent":
+            if (
+                "x-eporedia-site" in request.headers
+                or request.headers.get("content-length", "0") != "0"
+                or "transfer-encoding" in request.headers
+            ):
+                return _error(400)
+            with admission.reserve(AuthOperation.BUSINESS):
+                events = await run_in_threadpool(
+                    recent_activity, engine, token, context
+                )
+                return JSONResponse({"context": str(context), "events": events})
         if path == "/archive/read-check":
             async with archive_operation(
                 token, context, "archive.read_check", preflight=True

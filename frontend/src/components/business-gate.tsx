@@ -240,8 +240,9 @@ export default function BusinessGate({ locale, children }: {
   const canAccess = useModuleAccess();
   const activeModule = path === `/${locale}/assistant` ? "assistant" :
     path === `/${locale}/documents` ? "documents" :
+    path === `/${locale}/activity` ? "activity" :
     path === `/${locale}/archive` ? "archive" : null;
-  if (!activeModule || (workspace?.demo && activeModule !== "archive")) return <>{children}</>;
+  if (!activeModule || (workspace?.demo && canAccess(activeModule))) return <>{children}</>;
   if (workspace?.demo) return <p role="status">{labels[locale].moduleDenied}</p>;
   const active = workspace?.active;
   if (!active || !workspace) return null;
@@ -251,7 +252,7 @@ export default function BusinessGate({ locale, children }: {
     </p>
   );
   return <BusinessAccess.Provider key={path + active.context}
-    value={{ context: active.context, companyId: active.id,
+    value={{ context: active.context, companyId: active.id, companyName: active.name,
       canUploadArchive: allowedModule(active.permissions, "archiveUpload"),
       canAskArchive: allowedModule(active.permissions, "archiveAsk"),
       canDownloadArchive: allowedModule(active.permissions, "archiveDownload"), denied: workspace.denied }}>
