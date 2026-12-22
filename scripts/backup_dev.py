@@ -1,9 +1,10 @@
-"""Manual, retained local copies for the EporedIA development database."""
+"""Manual and daily verified local copies for the EporedIA development database."""
 
 import argparse
 import os
 import re
 import subprocess
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -14,6 +15,7 @@ from cryptography.exceptions import InvalidTag
 from sqlalchemy.orm import Session
 
 from backend.app.archive.storage import ArchiveStorageError
+from backend.app.backup import schedule
 from backend.app.backup.bundle import (
     BackupError,
     copy_versions,
@@ -99,7 +101,7 @@ def verify(profile, name):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
-    for action in ("init", "create", "list"):
+    for action in ("init", "create", "list", "daily", "watch", "plan"):
         commands.add_parser(action)
     commands.add_parser("verify").add_argument("backup_id")
     args = parser.parse_args()
@@ -108,12 +110,40 @@ def main():
         if key.startswith("PG"):
             del os.environ[key]
     profile = Profile(Path.home())
+    if args.action == "watch":
+        print(
+            "Backup giornaliero attivo in primo piano. Ctrl+C per fermare.", flush=True
+        )
+        schedule.watch(lambda: scheduled(profile), retry=(psycopg.OperationalError,))
+    elif args.action == "daily":
+        print(scheduled(profile))
+    else:
+        if args.action != "list":
+            profile.prepare(initialize=args.action == "init")
+        with schedule.exclusive(profile):
+            manual(profile, args)
+
+
+def scheduled(profile):
+    profile.prepare()
+    with schedule.exclusive(profile):
+        return schedule.daily(profile, create, verify, now=int(time.time()))
+
+
+def manual(profile, args):
+    if args.action == "plan":
+        candidates = schedule.review(profile, verify, now=int(time.time()))
+        print(
+            f"Anteprima — {len(candidates)} copie giornaliere da valutare. Nessuna cancellazione."
+        )
+        for record in candidates:
+            print(record.day, record.name)
+        return
     if args.action == "list":
         for folder in profile.entries():
             stamp = datetime.fromtimestamp(folder.stat().st_mtime, tz=UTC)
             print(stamp.isoformat(timespec="seconds"), folder.name)
         return
-    profile.prepare(initialize=args.action == "init")
     if args.action == "init":
         print("OK — cartelle e chiave di sviluppo pronte.")
     elif args.action == "create":
@@ -126,6 +156,8 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except KeyboardInterrupt:
+        raise SystemExit("Operazione interrotta.") from None
     except BackupError as exc:
         raise SystemExit(str(exc)) from None
     except InvalidTag:

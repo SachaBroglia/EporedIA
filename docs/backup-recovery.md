@@ -108,3 +108,68 @@ its home directory can lose both. This step provides no automatic scheduling,
 independent storage, recovery key escrow, immutability guarantee, live rollback
 or automatic retention. Before use beyond development, test recovery from
 separate protected media with independently stored recovery keys.
+
+## Daily development backups and retention preview (6.42C)
+
+Use the same private development profile and archive configuration as above.
+The following commands run from the project root with the Python environment
+active. Start the development database first. Keep using synthetic data.
+
+```bash
+python -m scripts.backup_dev daily &&
+python -m scripts.backup_dev plan
+```
+
+- `daily` makes a retained local backup for the current UTC date and restores
+  it into a new temporary cluster to verify it. Repeating the command that day
+  verifies the same copy. For a second snapshot after changes, use `create`
+  and `verify` manually. There is no attempt to reconstruct missed dates.
+- `plan` previews older daily copies for review. It never removes files or
+  frees disk space. It requires today's successful verification. At least the
+  seven newest successful daily copies are protected, along with any copy
+  less than seven full days old. Manual copies, including those from 6.42B,
+  and pending attempts are always outside the candidate set. Before returning
+  candidates, the command restores all seven protected copies again. If there
+  are no candidates, it rechecks the most recent copy only. Any failure stops
+  the preview. Eligibility alone cannot establish that all needed historical
+  records remain available. No legal retention period is implied.
+- `list` still shows all local candidate folders. An entry does not prove a
+  successful restore. Use `verify` to check a specific copy.
+
+### Optional automatic execution
+
+```bash
+python -m scripts.backup_dev watch
+```
+
+This opt-in foreground process runs the daily command immediately, then checks
+the date every minute. Leave the process, Codespace and database running for
+automatic operation. Stop it with Ctrl+C. Nothing is installed at boot. It
+does not run while the machine is stopped. Restart it after a shutdown.
+A PostgreSQL connection error triggers a retry after 15 minutes. Other errors
+stop the watcher for inspection. Run a single watcher per local profile.
+
+### Safety and recovery
+
+The CLI uses a nonblocking file lock on the private backup directory. Manual
+and scheduled commands cannot overlap during a backup or restore. The lock
+is released between polling intervals. Each new scheduled run checks for at
+least 768 MiB available on the destination and 456 MiB in /tmp, including the
+safety margin. The usual size checks still apply. Allow room for both the
+backup and the temporary restored files. No low-space condition triggers
+deletion. Monitor both filesystems and arrange independent storage.
+
+The private `.daily` directory under the backup root contains authenticated
+receipts bound to UTC dates and backup IDs. The receipt key is derived from
+the database backup key for this purpose only. Directory timestamps are
+ignored. Replacing a key, moving a receipt to another day or moving the clock
+backwards can block the schedule. Investigate before retrying. Receipts do
+not prevent deletion or rollback by a host administrator.
+
+An interrupted verification leaves a pending entry. Run `daily` again the
+same UTC day after correcting the cause. The retry checks the existing ID.
+Use `create` and `verify` for an independent replacement if that copy is
+damaged. Pending entries from earlier days are never rotated. A crash between
+publishing a copy and writing its first receipt can leave an unmanaged copy.
+It remains listed and protected from the preview. A missing receipt cannot
+prove that a backup never ran.
