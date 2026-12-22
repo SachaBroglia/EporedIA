@@ -38,8 +38,14 @@ temporary directories before repeating the test.
 
 The rehearsal leaves **no retained backup**. It provides no live restore,
 scheduled export, off-site storage, retention policy or provider recovery.
-It exercises the current public schema at migration 0012 and immutable local
-objects only. Keep schema migrations, file deletion and key rotation separate
+New backups require migration 0013 and include the private activity log.
+The four synthetic PDF versions must restore with their four ready events.
+For an authenticated 0012 backup, the verifier upgrades only the temporary
+restored database to 0013 and provisions its restricted runtime. It leaves the
+source database and saved backup untouched and invents no historical events.
+See [activity log](activity-log.md) for coverage and limits.
+
+Keep schema migrations, file deletion and key rotation separate
 from copies. Any pending or failed version blocks the export for review.
 The prototype caps the custom dump at 64 MiB in memory and the catalog at
 100,000 versions. The space check estimates object storage plus a 256 MiB

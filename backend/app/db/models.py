@@ -362,3 +362,36 @@ class ArchiveVersion(Base):
     created_at: Mapped[datetime] = mapped_column(
         sa.DateTime(timezone=True), server_default=sa.func.now()
     )
+
+
+class AuditEvent(Base):
+    """Private history. Identifiers remain stable after source rows disappear."""
+
+    __tablename__ = "audit_events"
+    __table_args__ = (
+        sa.CheckConstraint(
+            "(action = 'company.select' AND outcome = 'success' AND site_id IS NULL "
+            "AND resource_id = company_id) OR "
+            "(action = 'archive.ready' AND outcome = 'success') OR "
+            "(action = 'audit.read' AND outcome IN ('success','denied') "
+            "AND site_id IS NULL AND resource_id = company_id)",
+            name="ck_audit_event_shape",
+        ),
+        sa.Index("ix_audit_company_time", "company_id", "occurred_at", "id"),
+    )
+    id: Mapped[UUID] = mapped_column(
+        primary_key=True, server_default=sa.text("gen_random_uuid()")
+    )
+    occurred_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), server_default=sa.text("clock_timestamp()")
+    )
+    company_id: Mapped[UUID]
+    site_id: Mapped[UUID | None]
+    user_id: Mapped[UUID]
+    action: Mapped[str] = mapped_column(sa.String(40))
+    outcome: Mapped[str] = mapped_column(sa.String(12))
+    resource_id: Mapped[UUID]
+    agent_id: Mapped[UUID | None]
+    delegation_id: Mapped[UUID | None]
+    draft_id: Mapped[UUID | None]
+    approval_id: Mapped[UUID | None]

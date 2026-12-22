@@ -46,6 +46,7 @@ from backend.app.auth.provider import LoginError, ProviderConfig, ProviderError
 from backend.app.auth.sessions import LoginStart, new_secret, secret_digest
 from backend.app.auth_app import create_auth_app
 from backend.app.business_app import create_business_app, protect_business_api
+from backend.app.db.audit import recent_activity
 from backend.app.db.auth_maintenance import PurgeCounts, purge_authentication
 from backend.app.db.authorization import authorized_action_revision
 from backend.app.db.business_access import (
@@ -61,6 +62,7 @@ from backend.app.db.memberships import active_membership_revision
 from backend.app.db.models import (
     ArchiveDocument,
     ArchiveVersion,
+    AuditEvent,
     AuthSession,
     Company,
     LoginAttempt,
@@ -2437,6 +2439,9 @@ def test_two_simultaneous_switches_have_one_winner(isolated_runtime):
             a = pool.submit(switch, env.runtime, env.ids.a)
             b = pool.submit(switch, other, env.ids.b)
             assert sum(value is not None for value in (a.result(), b.result())) == 1
+            (selection,) = audit_rows(env)
+            assert selection.action == "company.select"
+            assert selection.company_id == (env.ids.a if a.result() else env.ids.b)
     finally:
         other.dispose()
 
@@ -3517,12 +3522,34 @@ def test_archive_sql_functions_are_narrow_and_private_helper_not_granted(upload_
         )
 
 
-def test_archive_upload_downgrade_refuses_to_lose_request_history(upload_lab):
+def test_archive_upload_downgrade_refuses_to_lose_request_history(archive_case):
+    # Simulate a reservation from before activity logging was introduced.
+    env = archive_case.env
+    version = archive_case.versions["company"]
+    request = uuid4()
+    with env.owner.begin() as conn:
+        conn.execute(
+            sa.update(ArchiveVersion)
+            .where(ArchiveVersion.id == version)
+            .values(upload_request_id=request)
+        )
+    with (
+        pytest.raises(DBAPIError, match="Archive upload history exists"),
+        env.owner.begin() as conn,
+    ):
+        cfg = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+        cfg.attributes["connection"] = conn
+        command.downgrade(cfg, "0009")
+    with Session(env.owner) as s:
+        assert s.get(ArchiveVersion, version).upload_request_id == request
+
+
+def test_audit_history_blocks_downgrade_after_upload(upload_lab):
     lab = upload_lab
     upload_access(lab)
     receipt = run_upload(lab)
     with (
-        pytest.raises(DBAPIError, match="Archive upload history exists"),
+        pytest.raises(DBAPIError, match="Audit history exists"),
         lab.env.owner.begin() as conn,
     ):
         cfg = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
@@ -4696,3 +4723,261 @@ def test_archive_ask_integrity_failure_stops_before_extraction(ask_lab, monkeypa
     monkeypatch.setattr(lab.observed, "read", lambda *_: b"corrupted")
     assert post_ask(lab).status_code == 503
     assert not lab.calls
+
+
+def audit_rows(env):
+    with Session(env.owner) as s:
+        return s.scalars(
+            sa.select(AuditEvent).order_by(AuditEvent.occurred_at, AuditEvent.id)
+        ).all()
+
+
+def test_audit_no_events_for_login_or_invalid_selection(isolated_runtime):
+    env = isolated_runtime
+    token = login_as_marta(env)
+    with pytest.raises(PermissionError):
+        select_company(env.runtime, token, uuid4(), env.ids.a)
+    with pytest.raises(PermissionError):
+        recent_activity(env.runtime, token, uuid4())
+    assert audit_rows(env) == []
+
+
+def test_audit_selection_is_atomic(isolated_runtime):
+    env = isolated_runtime
+    token = login_as_marta(env)
+    initial = UUID(company_options(env.runtime, token)[0]["context"])
+    with env.runtime.connect() as conn:
+        assert conn.scalar(
+            sa.text("SELECT auth_select_company(:digest,:expected,:company)"),
+            {"digest": secret_digest(token), "expected": initial, "company": env.ids.a},
+        )
+        conn.rollback()
+    assert audit_rows(env) == []
+    select_company(env.runtime, token, initial, env.ids.a)
+    with pytest.raises(PermissionError):
+        select_company(env.runtime, token, initial, env.ids.b)
+    (event,) = audit_rows(env)
+    assert event.company_id == event.resource_id == env.ids.a
+    assert event.user_id == env.ids.marta and event.occurred_at.tzinfo
+    assert event.action == "company.select" and event.outcome == "success"
+    assert event.site_id is event.agent_id is event.delegation_id is None
+    assert event.draft_id is event.approval_id is None
+
+
+@pytest.mark.parametrize(
+    "grant", ["none", "export", "site", "other_user", "other_company"]
+)
+def test_audit_denial_is_scoped_and_persists(isolated_runtime, grant):
+    env = isolated_runtime
+    ids = env.ids
+    if grant == "export":
+        business_grant(env, "audit.export")
+    elif grant != "none":
+        business_grant(
+            env,
+            "audit.read",
+            role={
+                "site": ids.mover,
+                "other_user": ids.unrelated,
+                "other_company": ids.reviewer,
+            }[grant],
+        )
+    token = login_as_marta(env)
+    context = choose(env, token)
+    with pytest.raises(PermissionError):
+        recent_activity(env.runtime, token, context)
+    selected, denied = audit_rows(env)
+    assert selected.action == "company.select"
+    assert denied.action == "audit.read" and denied.outcome == "denied"
+    assert denied.company_id == ids.a and denied.user_id == ids.marta
+
+
+def test_audit_company_switch_excludes_prior_history(isolated_runtime):
+    env = isolated_runtime
+    business_grant(env, "audit.read")
+    business_grant(env, "audit.read", role=env.ids.reviewer)
+    token = login_as_marta(env)
+    a = choose(env, token)
+    (first,) = recent_activity(env.runtime, token, a)
+    assert first["company_id"] == str(env.ids.a)
+    b = choose(env, token, env.ids.b)
+    with pytest.raises(PermissionError):
+        recent_activity(env.runtime, token, a)
+    (other,) = recent_activity(env.runtime, token, b)
+    assert other["company_id"] == str(env.ids.b)
+    assert first["id"] != other["id"]
+    assert [r.outcome for r in audit_rows(env) if r.action == "audit.read"] == [
+        "success",
+        "success",
+    ]
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["permission", "membership", "user", "company", "logout", "different_session"],
+)
+def test_audit_refuses_stale_authority(isolated_runtime, change):
+    env = isolated_runtime
+    business_grant(env, "audit.read")
+    token = login_as_marta(env)
+    context = choose(env, token)
+    if change == "logout":
+        assert revoke_session(env.runtime, token)
+    elif change == "different_session":
+        token = login_as_marta(env)
+        choose(env, token)
+    else:
+        with Session(env.owner) as s, s.begin():
+            if change == "permission":
+                s.execute(
+                    sa.delete(RolePermission).where(
+                        RolePermission.permission_code == "audit.read"
+                    )
+                )
+            elif change == "membership":
+                s.get(Membership, (env.ids.a, env.ids.marta)).status = "suspended"
+            elif change == "user":
+                s.get(User, env.ids.marta).active = False
+            else:
+                s.get(Company, env.ids.a).active = False
+    with pytest.raises((InvalidSession, PermissionError)):
+        recent_activity(env.runtime, token, context)
+    assert all(r.action == "company.select" for r in audit_rows(env))
+
+
+def test_audit_ready_is_site_bound_minimal_and_idempotent(upload_lab):
+    lab = upload_lab
+    business_grant(lab.env, "audit.read")
+    upload_access(lab)
+    metadata = replace(lab.metadata, site_id=lab.env.ids.ivrea)
+    receipt = run_upload(lab, metadata=metadata)
+    assert run_upload(lab, metadata=metadata) == receipt
+    rows = recent_activity(lab.env.runtime, lab.token, lab.context)
+    assert len(rows) == 2
+    event = rows[0]
+    assert set(event) == {
+        "id",
+        "occurred_at",
+        "user_id",
+        "company_id",
+        "site_id",
+        "resource_id",
+        "action",
+        "outcome",
+    }
+    assert event["site_id"] == str(lab.env.ids.ivrea)
+    assert event["resource_id"] == str(receipt.version_id)
+    assert event["user_id"] == str(lab.env.ids.marta)
+    assert event["action"] == "archive.ready" and event["outcome"] == "success"
+    assert lab.metadata.title not in str(rows) and lab.token not in str(rows)
+
+
+def test_audit_pending_is_not_success(upload_lab):
+    lab = upload_lab
+    upload_access(lab)
+
+    class Unavailable:
+        def put(self, *args):
+            raise ArchiveStorageError("Synthetic outage")
+
+    with pytest.raises(ArchiveStorageError):
+        run_upload(lab, store=Unavailable())
+    assert [r.action for r in audit_rows(lab.env)] == ["company.select"]
+    run_upload(lab)
+    assert [r.action for r in audit_rows(lab.env)] == [
+        "company.select",
+        "archive.ready",
+    ]
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT * FROM audit_events",
+        "INSERT INTO audit_events DEFAULT VALUES",
+        "UPDATE audit_events SET outcome='denied'",
+        "DELETE FROM audit_events",
+        "TRUNCATE audit_events",
+    ],
+)
+def test_audit_runtime_has_no_direct_table_access(isolated_runtime, sql):
+    with pytest.raises(DBAPIError) as error, isolated_runtime.runtime.begin() as conn:
+        conn.exec_driver_sql(sql)
+    assert error.value.orig.sqlstate == "42501"
+
+
+def test_audit_runtime_detects_accidental_column_grant(isolated_runtime):
+    env = isolated_runtime
+    with env.owner.begin() as conn:
+        role = conn.dialect.identifier_preparer.quote_identifier(
+            env.runtime.url.username
+        )
+        conn.exec_driver_sql(f"GRANT SELECT (user_id) ON audit_events TO {role}")
+    with pytest.raises(RuntimeError, match="audit history"), Session(env.runtime) as s:
+        verify_runtime(s)
+
+
+def test_audit_reader_private_and_limited(isolated_runtime):
+    env = isolated_runtime
+    with env.owner.begin() as conn:
+        proc = conn.execute(sa.text("""
+            SELECT p.prosecdef, p.proconfig,
+                EXISTS (SELECT 1 FROM aclexplode(p.proacl) a
+                WHERE a.grantee=0 AND a.privilege_type='EXECUTE')
+            FROM pg_proc p WHERE p.oid='audit_recent(bytea,uuid)'::regprocedure
+        """)).one()
+        assert proc[0] and "search_path=pg_catalog, pg_temp" in proc[1] and not proc[2]
+        conn.execute(
+            sa.text("""
+            INSERT INTO audit_events(company_id,user_id,resource_id,action,outcome)
+            SELECT :company,:user,:company,'company.select','success'
+            FROM generate_series(1,55)
+        """),
+            {"company": env.ids.a, "user": env.ids.marta},
+        )
+    business_grant(env, "audit.read")
+    token = login_as_marta(env)
+    context = choose(env, token)
+    expected = [str(row.id) for row in reversed(audit_rows(env)[-50:])]
+    assert [r["id"] for r in recent_activity(env.runtime, token, context)] == expected
+
+
+def test_audit_rejects_unknown_action(migrated):
+    conn, _ = migrated
+    with pytest.raises(IntegrityError) as error, conn.begin_nested():
+        conn.execute(
+            sa.insert(AuditEvent).values(
+                company_id=uuid4(),
+                user_id=uuid4(),
+                resource_id=uuid4(),
+                action="arbitrary",
+                outcome="success",
+            )
+        )
+    assert error.value.orig.diag.constraint_name == "ck_audit_event_shape"
+
+
+def test_audit_revocation_between_session_check_and_read(isolated_runtime):
+    env = isolated_runtime
+    business_grant(env, "audit.read")
+    token = login_as_marta(env)
+    context = choose(env, token)
+    revoked = []
+
+    def revoke_before_query(conn, cursor, statement, params, execution, many):
+        if "SELECT audit_recent(" in statement:
+            with env.owner.begin() as owner:
+                grant = sa.delete(RolePermission).where(
+                    RolePermission.company_id == env.ids.a,
+                    RolePermission.permission_code == "audit.read",
+                )
+                revoked.append(owner.execute(grant).rowcount)
+
+    sa.event.listen(env.runtime, "before_cursor_execute", revoke_before_query)
+    try:
+        with pytest.raises(PermissionError):
+            recent_activity(env.runtime, token, context)
+    finally:
+        sa.event.remove(env.runtime, "before_cursor_execute", revoke_before_query)
+    assert revoked == [1]
+    assert [r.action for r in audit_rows(env)] == ["company.select"]

@@ -24,6 +24,8 @@ TENANT_TABLES = (
 )
 READ_TABLES = (*TENANT_TABLES, "permissions")
 PRIVATE_AUTH_TABLES = ("auth_login_attempts", "auth_sessions")
+PRIVATE_TABLES = (*PRIVATE_AUTH_TABLES, "audit_events")
+AUDIT_FUNCTIONS = ("audit_recent(bytea, uuid)",)
 AUTH_FUNCTIONS = (
     "resolve_verified_user(text, text)",
     "auth_store_attempt(bytea, bytea, text, text)",
@@ -52,7 +54,7 @@ def grant_runtime_reads(connection: Connection, *, schema: str, role: str) -> No
     """Owner-only provisioning for an existing dedicated development role.
 
     Identifiers are quoted. Runtime login creation and credential handling
-    are separate. Grant metadata reads and narrow auth/archive functions;
+    are separate. Grant metadata reads and narrow auth/archive/audit functions;
     no direct table writes, secret table reads or role membership is granted.
     """
     attrs = connection.execute(
@@ -75,10 +77,10 @@ def grant_runtime_reads(connection: Connection, *, schema: str, role: str) -> No
     connection.exec_driver_sql(f"GRANT USAGE ON SCHEMA {schema_sql} TO {role_sql}")
     connection.exec_driver_sql(f"REVOKE ALL ON TABLE {tables_sql} FROM {role_sql}")
     connection.exec_driver_sql(f"GRANT SELECT ON TABLE {tables_sql} TO {role_sql}")
-    for table in PRIVATE_AUTH_TABLES:
+    for table in PRIVATE_TABLES:
         qualified = f"{schema_sql}.{quote(table)}"
         connection.exec_driver_sql(f"REVOKE ALL ON TABLE {qualified} FROM {role_sql}")
-    for signature in (*AUTH_FUNCTIONS, *ARCHIVE_FUNCTIONS):
+    for signature in (*AUTH_FUNCTIONS, *ARCHIVE_FUNCTIONS, *AUDIT_FUNCTIONS):
         name, arguments = signature.split("(", 1)
         function = f"{schema_sql}.{quote(name)}({arguments}"
         connection.exec_driver_sql(f"REVOKE ALL ON FUNCTION {function} FROM {role_sql}")
@@ -118,7 +120,7 @@ def verify_runtime(session: Session) -> None:
             raise RuntimeError("Runtime access must be read only.")
         if table in TENANT_TABLES and not rights.isolated:
             raise RuntimeError("Tenant row security is not active.")
-    for table in PRIVATE_AUTH_TABLES:
+    for table in PRIVATE_TABLES:
         permitted = session.scalar(
             sa.text("""
                 SELECT has_table_privilege(
@@ -130,7 +132,9 @@ def verify_runtime(session: Session) -> None:
             {"table": table},
         )
         if permitted is not False:
-            raise RuntimeError("Runtime must not access private authentication tables.")
+            raise RuntimeError(
+                "Runtime must not access private authentication tables or audit history."
+            )
 
 
 @contextmanager

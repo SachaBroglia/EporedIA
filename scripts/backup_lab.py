@@ -298,6 +298,16 @@ def restore_database(work, pg, dump):
         data=dump,
         passfile=work / "pgpass",
     )
+    # Upgrade legacy snapshots only inside this disposable recovery database.
+    with engine(work, TARGET, OWNER).begin() as conn:
+        versions = conn.scalars(
+            sa.text("SELECT version_num FROM public.alembic_version")
+        ).all()
+        if versions == ["0012"]:
+            cfg = Config("alembic.ini")
+            cfg.attributes["connection"] = conn
+            command.upgrade(cfg, "0013")
+            grant_runtime_reads(conn, schema="public", role=RUNTIME)
     with connect(work, TARGET) as db:
         check(db.execute("SELECT count(*) FROM auth_sessions").fetchone() == (0,))
         check(db.execute("SELECT count(*) FROM auth_login_attempts").fetchone() == (0,))
@@ -353,6 +363,16 @@ def rehearse(work, pg):
     with connect(work, TARGET) as db:
         check(db.execute("SELECT count(*) FROM archive_documents").fetchone() == (2,))
         check({ref for ref, _ in versions} == set(expected))
+    with connect(work, TARGET) as db:
+        rows = db.execute(
+            "SELECT company_id, resource_id, user_id FROM audit_events "
+            "WHERE action='archive.ready' AND outcome='success'"
+        ).fetchall()
+        check(len(rows) == len(expected))
+        check(
+            set(rows) == {(ref.company_id, ref.version_id, user_id) for ref in expected}
+        )
+    print("OK — registro recuperato senza duplicare gli eventi di archivio.")
     restored = work / "restored"
     recovery = work / "recovery.json"
     copy_versions(store_at(backup / "objects", recovery), versions, restored)

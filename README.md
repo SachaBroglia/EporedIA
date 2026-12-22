@@ -7,6 +7,8 @@ document intelligence and process automation.
 
 ## Project Overview
 
+[ERP roadmap and acceptance scenarios](docs/erp-roadmap.md) · CRM, goods receipt, invoice matching, spare parts compatibility and delegated AI actions.
+
 EporedIA is an AI-powered application designed to help businesses
 access, analyze and manage information through natural language.
 
@@ -1027,6 +1029,7 @@ German and Portuguese.
 - [x] Encrypted database and archive backup with isolated recovery validation
 - [x] Persistent encrypted development backups with independent restore verification
 - [x] [Encrypted development backup export and isolated restore verification](docs/backup-recovery.md)
+- [x] [Activity log for company selections, ready versions and audit reviews](docs/activity-log.md)
 - [x] Daily backup scheduling, duplicate prevention and safe retention preview
 - [x] Disposable Keycloak integration environment
 - [x] Full-stack authentication validation with HTTPS, PostgreSQL and Chromium
