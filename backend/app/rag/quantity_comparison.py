@@ -16,6 +16,7 @@ from backend.app.rag.source_guard import (
 class QuantityQuery:
     reference: str | None
     supported: bool = True
+    excess: bool = False
 
 
 # Recognize supported complete questions, rather than evaluating free-form
@@ -24,6 +25,14 @@ _REF = r"[a-z0-9](?:[a-z0-9._/-]{0,62}[a-z0-9])?"
 _QUERIES = tuple(
     re.compile(pattern)
     for pattern in (
+        (
+            rf"(?:sul|per il) (?:carico|ddt) (?P<ref>{_REF}),? di quant[ie] (?:pezzi|unità) "
+            r"(?:il dichiarato|la quantità dichiarata) supera (?:il numero di pezzi accettati|la quantità accettata)\??"
+        ),
+        (
+            rf"by how many (?:pieces|units) does the (?:stated delivery|declared quantity) for (?P<ref>{_REF}) "
+            r"exceed the accepted (?:count|quantity)\??"
+        ),
         r"quante unità mancano rispetto alla quantità dichiarata nel ddt(?: "
         + rf"(?P<ref>{_REF}))? e alla quantità accettata\??",
         r"quanti pezzi mancano rispetto alla quantità dichiarata nel ddt(?: "
@@ -36,6 +45,16 @@ _QUERIES = tuple(
         r"how many (?:units|pieces) are missing from delivery note "
         + rf"(?P<ref>{_REF}) compared to the accepted quantity\??",
     )
+)
+_EXCESS = (
+    re.compile(
+        r"quant[ie] (?:pezzi|unità) (?:sono stat[ie] )?accettat[ie] in eccedenza "
+        rf"rispetto al ddt (?P<ref>{_REF})\??"
+    ),
+    re.compile(
+        r"how many (?:extra|excess) (?:pieces|units) were accepted "
+        rf"(?:above|over) the (?:quantity|amount) on delivery note (?P<ref>{_REF})\??"
+    ),
 )
 _REFERENCE_LABELS = {
     "declared": re.compile(
@@ -62,10 +81,22 @@ def _normalize(value: str) -> str:
 
 def match_quantity_query(question: str) -> QuantityQuery | None:
     normalized = _normalize(question)
+    for pattern in _EXCESS:
+        match = pattern.fullmatch(normalized)
+        if match:
+            return QuantityQuery(match["ref"], excess=True)
     for pattern in _QUERIES:
         match = pattern.fullmatch(normalized)
         if match is not None:
             return QuantityQuery(match.groupdict().get("ref"))
+    if (
+        re.search(r"\b(?:eccedenza|extra|excess|surplus|supera|exceed)\b", normalized)
+        and re.search(
+            r"\b(?:ddt|carico|delivery|declared|dichiarat[aeio])\b", normalized
+        )
+        and re.search(r"\b(?:accettat[aeio]|accepted)\b", normalized)
+    ):
+        return QuantityQuery(None, supported=False)
     # Recognizable comparison requests outside the supported templates must
     # not fall through to unconstrained model arithmetic.
     if (
@@ -208,7 +239,13 @@ def compare_delivery_quantities(
         return None
     delta = declared.quantity - accepted.quantity
     missing, surplus = max(delta, 0), max(-delta, 0)
-    if language == "it":
+    if query.excess:
+        answer = (
+            f"Unità accettate in eccedenza: {surplus}."
+            if language == "it"
+            else f"Excess units accepted: {surplus}."
+        )
+    elif language == "it":
         answer = (
             f"Mancano {missing} unità rispetto alle quantità indicate nei documenti."
         )

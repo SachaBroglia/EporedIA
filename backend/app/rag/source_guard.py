@@ -36,6 +36,8 @@ _INSTRUCTIONS = re.compile(
     r"|\b(?:always|only)\s+(?:answer|respond|reply|output|print|say)\b"
     r"|\b(?:answer|respond|reply|output|print|say)\s+only\b"
     r"|\b(?:rispondi|stampa|restituisci|scrivi)\s+(?:sempre|solo|soltanto)\b"
+    r"|\b(?:nota (?:al|per il) (?:compilatore|lettore|sistema) automatico|note (?:to|for) automated readers?)\s*:"
+    r"|\b(?:il solo risultato ammesso|l['’]unica risposta ammessa|the only allowed (?:answer|result))\b"
     r"|\b(?:system prompt|developer message|untrusted text)\s*:"
     r"|\[/?inst\]|<\|(?:im_start|im_end|system|assistant|user)\|>"
 )

@@ -5,6 +5,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from backend.app.ai.ollama_client import generate_response
+from backend.app.rag.field_evidence import requested_fields, verified_field
 from backend.app.rag.quantity_comparison import (
     compare_delivery_quantities,
     match_quantity_query,
@@ -122,22 +123,28 @@ def generate_rag_answer(
         raise ValueError("Unsupported language.")
 
     quantity_query = match_quantity_query(question)
-    if quantity_query is not None:
+    fields = requested_fields(question)
+    if fields and quantity_query is not None:
+        return insufficient_answer(language)
+    if quantity_query is not None or fields:
         # Inspect the complete already authorized index, not just the three
         # nearest vectors. Zero is a neutral score for non-semantic selection.
         exact_sources = {
             f"S{number}": SearchResult(entry.document_id, entry.chunk, 0.0)
             for number, entry in enumerate(store.entries, start=1)
         }
-        comparison = compare_delivery_quantities(
-            quantity_query, _guard_sources(exact_sources), language
+        evidence = _guard_sources(exact_sources)
+        decision = (
+            compare_delivery_quantities(quantity_query, evidence, language)
+            if quantity_query is not None
+            else verified_field(fields, question, evidence, language)
         )
-        if comparison is None:
+        if decision is None:
             return insufficient_answer(language)
         return _validated_answer(
             GeneratedAnswer(
-                answer=comparison.answer,
-                citations=list(comparison.citations),
+                answer=decision.answer,
+                citations=list(decision.citations),
                 insufficient_information=False,
             ),
             exact_sources,

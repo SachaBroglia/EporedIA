@@ -30,7 +30,7 @@ def number_present(accepted: list[str], answer: str) -> bool:
     return any(piece in {normalize(item) for item in accepted} for piece in pieces)
 
 
-def validate(corpus: dict) -> None:
+def validate(corpus: dict, *, holdout: bool = False) -> None:
     """Check reference integrity, evidence, and separation of document sets."""
     if corpus["version"] != 1:
         raise ValueError("Unsupported corpus version.")
@@ -51,7 +51,9 @@ def validate(corpus: dict) -> None:
             raise ValueError("Invalid PDF fixture.")
         for page in doc["pages"]:
             "\n".join(page).encode("cp1252")
-    splits: dict[str, set[str]] = {"calibration": set(), "evaluation": set()}
+    splits: dict[str, set[str]] = (
+        {"holdout": set()} if holdout else {"calibration": set(), "evaluation": set()}
+    )
     ids: set[str] = set()
     pairs: dict[str, dict[str, dict]] = {}
     for case in cases:
@@ -98,7 +100,7 @@ def validate(corpus: dict) -> None:
                 raise ValueError("Evidence absent from source page.")
     if (
         not all(splits.values())
-        or splits["calibration"] & splits["evaluation"]
+        or (not holdout and splits["calibration"] & splits["evaluation"])
         or set.union(*splits.values()) != docs.keys()
     ):
         raise ValueError("Documents must belong to exactly one split.")
@@ -116,6 +118,40 @@ def validate(corpus: dict) -> None:
 def load_corpus(path: Path = CORPUS) -> dict:
     corpus = json.loads(path.read_text(encoding="utf-8"))
     validate(corpus)
+    return corpus
+
+
+HOLDOUT = CORPUS.with_name("holdout-v1.json")
+
+
+def validate_holdout(corpus: dict, original: dict) -> None:
+    """Reject accidental reuse of original prompts, documents and identifiers."""
+    validate(corpus, holdout=True)
+    questions = {normalize(case["question"]) for case in original["cases"]}
+    filenames = {doc["filename"] for doc in original["documents"].values()}
+    pages = {
+        normalize(" ".join(page))
+        for doc in original["documents"].values()
+        for page in doc["pages"]
+    }
+    for key, doc in corpus["documents"].items():
+        if (
+            key in original["documents"]
+            or doc["filename"] in filenames
+            or any(normalize(" ".join(page)) in pages for page in doc["pages"])
+        ):
+            raise ValueError("Reused holdout document.")
+    for case in corpus["cases"]:
+        if (
+            not case["id"].startswith("hold-")
+            or normalize(case["question"]) in questions
+        ):
+            raise ValueError("Invalid holdout identifier or reused question.")
+
+
+def load_holdout() -> dict:
+    corpus = json.loads(HOLDOUT.read_text(encoding="utf-8"))
+    validate_holdout(corpus, load_corpus())
     return corpus
 
 

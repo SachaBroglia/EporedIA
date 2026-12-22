@@ -651,7 +651,9 @@ python -m pytest -v
 | Local AI benchmark harness | 32 |
 | RAG source guard | 60 |
 | Deterministic delivery quantity comparison | 64 |
-| Total | 822 |
+| Bilingual holdout evaluation harness | 51 |
+| Document field evidence and delivery comparison regressions | 56 |
+| Total | 929 |
 
 Tests cover:
 
@@ -1049,6 +1051,8 @@ German and Portuguese.
 - [x] [Local AI benchmark harness with model identity and reproducible reports](docs/ai-evaluation.md#local-model-benchmark-644b)
 - [x] [RAG source instruction screening and guarded literal invoice extraction](docs/rag-source-guard.md)
 - [x] [Deterministic delivery quantity comparison with dual source citations](docs/rag-quantity-comparison.md)
+- [x] [Separate bilingual holdout corpus and evaluation harness](docs/ai-holdout.md)
+- [x] [Explicit field evidence and excess receipt comparisons](docs/rag-field-evidence.md)
 - [x] Daily backup scheduling, duplicate prevention and safe retention preview
 - [x] Disposable Keycloak integration environment
 - [x] Full-stack authentication validation with HTTPS, PostgreSQL and Chromium

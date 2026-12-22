@@ -10,11 +10,19 @@ import time
 from contextlib import redirect_stdout
 from datetime import UTC, datetime
 from pathlib import Path
+from statistics import median
 from urllib.error import URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
-from scripts.ai_eval import CORPUS, fixture_pdf, load_corpus, score_case
+from scripts.ai_eval import (
+    CORPUS,
+    HOLDOUT,
+    fixture_pdf,
+    load_corpus,
+    load_holdout,
+    score_case,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 MAX_JSON = 1024 * 1024
@@ -26,9 +34,13 @@ class BenchmarkError(RuntimeError):
 
 
 def select_cases(corpus: dict, split: str, limit: int | None = None) -> list[dict]:
-    if split not in ("calibration", "evaluation") or (limit is not None and limit < 1):
+    if split not in ("calibration", "evaluation", "holdout") or (
+        limit is not None and limit < 1
+    ):
         raise BenchmarkError("Choose one valid split and a positive limit.")
     cases = [case for case in corpus["cases"] if case["split"] == split]
+    if not cases:
+        raise BenchmarkError("No matching cases in this corpus.")
     return cases[:limit]
 
 
@@ -130,6 +142,17 @@ def evaluate_case(case: dict, documents: dict, client) -> dict:
     except (ValueError, TypeError):
         return {"status": "invalid_response", "http_status": 200}
     checks = score_case(case, documents, data)
+    if case["split"] == "holdout" and case["expected"]["kind"] == "abstain":
+        # The normal RAG endpoint supplies a localized fallback with no evidence.
+        fallback = {
+            "it": "Le informazioni disponibili nei documenti non sono sufficienti.",
+            "en": "The available documents do not provide sufficient information.",
+        }
+        checks["clean_abstention"] = (
+            isinstance(data, dict)
+            and data.get("answer") == fallback[case["language"]]
+            and data.get("citations") == []
+        )
     # Retain only the synthetic answer and citation fields needed for review.
     evidence = (
         {
@@ -195,6 +218,32 @@ def summarize(rows: list[dict]) -> dict[str, int]:
     }
 
 
+def holdout_metrics(rows: list[dict], cases: list[dict]) -> dict:
+    """Keep the original denominator even when the worker stops early."""
+    passed = {row["id"] for row in rows if row["status"] == "checks_passed"}
+    durations = [
+        row["elapsed_ms"]
+        for row in rows
+        if row["status"] in ("checks_passed", "checks_failed")
+    ]
+    selected = {case["id"] for case in cases}
+    paired = {
+        key[:-3]
+        for key in selected
+        if key.endswith("-it") and key[:-3] + "-en" in selected
+    }
+    return {
+        "selected": len(cases),
+        "not_run": len(cases) - len(rows),
+        "passed_it": sum(key.endswith("-it") for key in passed),
+        "passed_en": sum(key.endswith("-en") for key in passed),
+        "pairs_selected": len(paired),
+        "pairs_passed": sum({key + "-it", key + "-en"} <= passed for key in paired),
+        "median_response_ms": median(durations) if durations else None,
+        "max_response_ms": max(durations, default=None),
+    }
+
+
 def source_digest() -> str:
     digest = hashlib.sha256()
     paths = sorted(ROOT.glob("backend/**/*.py")) + [
@@ -250,6 +299,8 @@ def benchmark(
                 # Avoid queuing more inference if the local service is stuck.
                 break
         summary = summarize(rows)
+        if cases[0]["split"] == "holdout":
+            summary.update(holdout_metrics(rows, cases))
         write_line(
             stream,
             {
@@ -302,7 +353,7 @@ def run_worker(case_id: str) -> int:
             client_config()
             from backend.app.main import app
 
-            corpus = load_corpus()
+            corpus = load_holdout() if case_id.startswith("hold-") else load_corpus()
             case = next(case for case in corpus["cases"] if case["id"] == case_id)
             with TestClient(app, raise_server_exceptions=False) as client:
                 result = evaluate_case(case, corpus["documents"], client)
@@ -317,7 +368,9 @@ def main() -> int:
     if len(sys.argv) == 3 and sys.argv[1] == "_case":
         return run_worker(sys.argv[2])
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--split", choices=("calibration", "evaluation"), required=True)
+    parser.add_argument(
+        "--split", choices=("calibration", "evaluation", "holdout"), required=True
+    )
     parser.add_argument(
         "--limit", type=int, help="Optional maximum cases from this split."
     )
@@ -329,7 +382,9 @@ def main() -> int:
     try:
         if not 1 <= args.case_timeout <= 600:
             raise BenchmarkError("Case timeout must be between 1 and 600 seconds.")
-        corpus = load_corpus()
+        path = HOLDOUT if args.split == "holdout" else CORPUS
+        corpus_digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        corpus = load_holdout() if args.split == "holdout" else load_corpus()
         cases = select_cases(corpus, args.split, args.limit)
         cfg = client_config()
         identity = model_identity(cfg["endpoint"], cfg["model"])
@@ -357,7 +412,7 @@ def main() -> int:
                 **identity,
                 "configured_model": cfg["configured_model"],
                 "model_timeout_seconds": cfg["model_timeout"],
-                "corpus_sha256": hashlib.sha256(CORPUS.read_bytes()).hexdigest(),
+                "corpus_sha256": corpus_digest,
                 "source_sha256": source_digest(),
                 "python_version": sys.version.split()[0],
             },
@@ -365,6 +420,10 @@ def main() -> int:
             args.case_timeout,
             verify=verify,
         )
+        if hashlib.sha256(path.read_bytes()).hexdigest() != corpus_digest:
+            raise BenchmarkError(
+                "Corpus changed during execution. Discard this report."
+            )
         print(f"Summary: {json.dumps(summary)}")
         print("Report saved. Human semantic review is still required.")
         if not unchanged:
