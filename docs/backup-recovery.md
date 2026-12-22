@@ -173,3 +173,51 @@ damaged. Pending entries from earlier days are never rotated. A crash between
 publishing a copy and writing its first receipt can leave an unmanaged copy.
 It remains listed and protected from the preview. A missing receipt cannot
 prove that a backup never ran.
+
+## Export to a separate filesystem (6.42D)
+
+Run from the repository root in the active Python environment. Keep using
+synthetic data. Choose the exact verified ID from the local list. The local
+exercise creates a disposable directory in /tmp and removes it on exit.
+
+```bash
+python -m scripts.backup_dev list
+python -m scripts.backup_dev export-test "$backup_id"
+```
+
+For a retained export, first mount the intended trusted device on the Linux
+machine running the CLI. Check the mount and device identity yourself. Use
+an existing private directory owned by your account with mode 0700, outside
+Git and without symlink components. The filesystem must support POSIX modes,
+directory fsync and atomic rename without replacement. Replace the example
+path below with your actual mounted destination. Keep the same backup ID.
+
+```bash
+destination=/mnt/eporedia-media/private
+python -m scripts.backup_dev export "$backup_id" "$destination" &&
+python -m scripts.backup_dev verify-export "$destination/$backup_id"
+```
+
+The device number must differ from the source backup and configured keys.
+Different filesystems can still share physical storage. A Codespace can
+only use storage visible to its Linux host. The local exercise does not
+test your removable disk, mounting, ejection or long-term durability.
+
+The export verifies the source in isolation, checks space, writes only
+the encrypted dump and authenticated encrypted versions, then rehearses a
+second restore from staging. The new directory keeps the original ID.
+Existing destinations are never replaced. No key files, database credentials,
+daily receipts or plaintext PDFs are exported. UUIDs and file sizes remain
+visible. Keep the destination private. An interruption can leave a hidden
+.export- directory. Do not rely on it. If publication or final sync reports
+an error, inspect the medium and verify any resulting folder independently.
+
+After remounting, run verify-export again. It requires the same trusted
+application and PostgreSQL tools, the original private database key at
+~/.config/eporedia/recovery/database.key and, when there are versions, the
+independently recovered EPOREDIA_ARCHIVE_KEY_FILE including historical keys.
+It works without the source database, local backup folder or original files.
+Never initialize a replacement key for recovery. Keep independent protected
+key copies on separate storage. Use only trusted backups because a restore
+runs SQL. Verification uses a disposable database and never overwrites live
+data. There is no automatic export, key escrow or live recovery command.

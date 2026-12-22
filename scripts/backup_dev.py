@@ -25,8 +25,9 @@ from backend.app.backup.bundle import (
     require_space,
     write_private,
 )
+from backend.app.backup.export import check_medium, transfer
 from backend.app.backup.postgres import create_backup, store_at, verify_versions
-from backend.app.backup.retained import Profile, check_inventory
+from backend.app.backup.retained import ID, Profile, check_inventory
 from backend.app.db.models import ArchiveVersion
 from backend.app.db.runtime import verify_runtime
 from scripts.backup_lab import (
@@ -71,7 +72,10 @@ def create(profile):
 
 
 def verify(profile, name):
-    folder = profile.lookup(name)
+    return len(verify_folder(profile, profile.lookup(name), name))
+
+
+def verify_folder(profile, folder, name):
     dump = open_database(folder, profile.key, backup_id=name)
     with TemporaryDirectory(prefix="eporedia-verify-", dir="/tmp") as temp:
         work = Path(temp)
@@ -95,7 +99,37 @@ def verify(profile, name):
                 recovered = work / "recovered"
                 copy_versions(store_at(folder / "objects", ring), versions, recovered)
                 verify_versions(store_at(recovered, ring), versions)
+    return versions
+
+
+def archive_key():
+    value = os.environ.get("EPOREDIA_ARCHIVE_KEY_FILE")
+    return Path(value) if value else None
+
+
+def export_copy(profile, name, destination):
+    original = destination.stat()
+    source = profile.lookup(name)
+    versions = verify_folder(profile, source, name)
+    store = store_at(source / "objects", archive_key()) if versions else None
+
+    def verify_staged(folder, backup_id):
+        return verify_folder(profile, folder, backup_id)
+
+    if not os.path.samestat(original, destination.stat()):
+        raise BackupError("Destinazione cambiata.")
+    transfer(profile, name, destination, versions, store, verify_staged)
     return len(versions)
+
+
+def verify_external(profile, folder):
+    if not ID.fullmatch(folder.name):
+        raise BackupError("Seleziona la cartella backup con il suo nome originale.")
+    check_medium(profile, folder, ring=archive_key())
+    versions = verify_folder(profile, folder, folder.name)
+    print(
+        f"OK — ripristino da supporto separato. Versioni verificate: {len(versions)}."
+    )
 
 
 def main():
@@ -104,13 +138,21 @@ def main():
     for action in ("init", "create", "list", "daily", "watch", "plan"):
         commands.add_parser(action)
     commands.add_parser("verify").add_argument("backup_id")
+    export = commands.add_parser("export")
+    export.add_argument("backup_id")
+    export.add_argument("destination", type=Path)
+    commands.add_parser("export-test").add_argument("backup_id")
+    commands.add_parser("verify-export").add_argument("folder", type=Path)
     args = parser.parse_args()
     os.umask(0o077)
     for key in tuple(os.environ):
         if key.startswith("PG"):
             del os.environ[key]
     profile = Profile(Path.home())
-    if args.action == "watch":
+    if args.action == "verify-export":
+        # No local backup directory, source database or source server required.
+        verify_external(profile, args.folder)
+    elif args.action == "watch":
         print(
             "Backup giornaliero attivo in primo piano. Ctrl+C per fermare.", flush=True
         )
@@ -131,6 +173,21 @@ def scheduled(profile):
 
 
 def manual(profile, args):
+    if args.action == "export-test":
+        with TemporaryDirectory(dir="/tmp", prefix="eporedia-export-test-") as temp:
+            count = export_copy(profile, args.backup_id, Path(temp))
+        print(f"OK — esportazione temporanea verificata e rimossa. Versioni: {count}.")
+        return
+    if args.action == "export":
+        check_medium(
+            profile,
+            args.destination,
+            source=profile.lookup(args.backup_id),
+            ring=archive_key(),
+        )
+        count = export_copy(profile, args.backup_id, args.destination)
+        print(f"OK — copia esportata e verificata. {args.backup_id} · versioni {count}")
+        return
     if args.action == "plan":
         candidates = schedule.review(profile, verify, now=int(time.time()))
         print(
@@ -165,6 +222,10 @@ if __name__ == "__main__":
     except ArchiveStorageError:
         raise SystemExit(
             "Verifica archivio fallita. Controlla file e chiavi storiche."
+        ) from None
+    except FileExistsError:
+        raise SystemExit(
+            "Destinazione già esistente. Nessuna sovrascrittura."
         ) from None
     except FileNotFoundError:
         raise SystemExit(

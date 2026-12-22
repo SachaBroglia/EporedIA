@@ -644,7 +644,8 @@ python -m pytest -v
 | Encrypted backup and recovery | 24 |
 | Persistent backup management | 29 |
 | Automated backup scheduling and retention | 26 |
-| Total | 590 |
+| Encrypted backup export | 23 |
+| Total | 613 |
 
 Tests cover:
 
@@ -1025,6 +1026,7 @@ German and Portuguese.
 - [x] Read-only archive catalog with scoped access, search, filters and pagination
 - [x] Encrypted database and archive backup with isolated recovery validation
 - [x] Persistent encrypted development backups with independent restore verification
+- [x] [Encrypted development backup export and isolated restore verification](docs/backup-recovery.md)
 - [x] Daily backup scheduling, duplicate prevention and safe retention preview
 - [x] Disposable Keycloak integration environment
 - [x] Full-stack authentication validation with HTTPS, PostgreSQL and Chromium

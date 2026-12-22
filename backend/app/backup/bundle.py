@@ -91,6 +91,13 @@ def seal_database(folder: Path, key_file: Path, dump: bytes, *, backup_id: str =
 
 
 def open_database(folder: Path, key_file: Path, *, backup_id: str = "") -> bytes:
+    return authenticated_dump(folder, key_file, backup_id=backup_id)[0]
+
+
+def authenticated_dump(
+    folder: Path, key_file: Path, *, backup_id: str
+) -> tuple[bytes, bytes]:
+    """Return the exact packet authenticated here, without a second file read."""
     private_dir(folder)
     packet = private_bytes(folder / DATABASE, MAX_DUMP + 28)
     if len(packet) < 33:
@@ -100,7 +107,7 @@ def open_database(folder: Path, key_file: Path, *, backup_id: str = "") -> bytes
     )
     if not data.startswith(b"PGDMP"):
         raise BackupError("Invalid dump format.")
-    return data
+    return data, packet
 
 
 def copy_versions(store: LocalArchiveStore | None, versions, target: Path):
