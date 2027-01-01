@@ -655,7 +655,8 @@ python -m pytest -v
 | Document field evidence and delivery comparison regressions | 56 |
 | Archive index performance benchmark | 13 |
 | Archive index cache | 44 |
-| Total | 986 |
+| Archive cache benchmark | 28 |
+| Total | 1014 |
 
 Tests cover:
 
