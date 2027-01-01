@@ -248,7 +248,13 @@ async def archive_download(
 
 
 async def archive_ask(
-    request: Request, engine: Engine, store: ArchiveStore, token: str, context: UUID
+    request: Request,
+    engine: Engine,
+    store: ArchiveStore,
+    token: str,
+    context: UUID,
+    *,
+    cache=None,
 ) -> Response:
     try:
         site = _optional_uuid(request, "x-eporedia-site")
@@ -256,7 +262,7 @@ async def archive_ask(
         raw = await read_envelope(request, limit=MAX_ASK_BODY, timeout=10)
         question = parse_question(raw)
         answer = await run_in_threadpool(
-            ask_archive, engine, store, token, context, site, question
+            ask_archive, engine, store, token, context, site, question, cache=cache
         )
         response = JSONResponse(answer)
         if len(response.body) > MAX_REPLY:

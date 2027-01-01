@@ -8,6 +8,7 @@ from uuid import UUID
 from fastapi import HTTPException, UploadFile
 
 from backend.app.archive.download import verified_bytes, version_decision
+from backend.app.archive.index_cache import IndexKey, embedding_identity
 from backend.app.archive.ingress import UploadInputError, unique_object
 
 MAX_ASK_BODY = 16384
@@ -154,7 +155,7 @@ def _project(result, question, decisions, pages):
     }
 
 
-def ask_archive(engine, store, token, context, site, question):
+def ask_archive(engine, store, token, context, site, question, *, cache=None):
     """No database connection spans storage, extraction, indexing or model work."""
 
     def authorize_all():
@@ -179,8 +180,19 @@ def ask_archive(engine, store, token, context, site, question):
             recheck()
         files.append((decision.filename, verified_bytes(store, decision)))
     recheck()
+    identity = embedding_identity() if cache is not None else None
+    key = IndexKey(context, site, initial, identity) if identity is not None else None
+    cached = None
+
+    def check_model():
+        if key is not None and embedding_identity() != identity:
+            cache.clear()
+            raise RuntimeError("Embedding identity changed or is unavailable.")
+
     try:
-        index, pages = _index(files)
+        if key is not None:
+            cached = cache.get(key)
+        index, pages = cached if cached is not None else _index(files)
     except HTTPException as exc:
         raise UploadInputError(
             exc.status_code if exc.status_code in (413, 415, 422) else 503
@@ -189,8 +201,12 @@ def ask_archive(engine, store, token, context, site, question):
         raise UploadInputError(422) from None
     finally:
         files.clear()
+    check_model()
     recheck()
     result = _generate(index, question)
     reply = _project(result, question, initial, pages)
+    check_model()
     recheck()
+    if key is not None and cached is None:
+        cache.put(key, index, pages)
     return reply

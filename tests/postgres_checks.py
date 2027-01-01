@@ -4738,6 +4738,145 @@ def test_archive_ask_integrity_failure_stops_before_extraction(ask_lab, monkeypa
     assert not lab.calls
 
 
+@pytest.fixture
+def cached_ask_lab(ask_lab, monkeypatch):
+    from backend.app.archive.index_cache import EmbeddingIdentity
+    from backend.app.documents.text_chunker import TextChunk
+    from backend.app.rag.vector_store import InMemoryVectorStore, VectorEntry
+
+    lab = ask_lab
+    monkeypatch.setenv("EPOREDIA_ARCHIVE_INDEX_CACHE", "1")
+    lab.identity = EmbeddingIdentity(
+        "http://127.0.0.1:11434", "embed:v1", "a" * 64, "1"
+    )
+    monkeypatch.setattr(archive_ask, "embedding_identity", lambda: lab.identity)
+    original_index, original_generate = archive_ask._index, archive_ask._generate
+
+    def index(files):
+        names, pages = original_index(files)
+        entries = [
+            VectorEntry(
+                name, TextChunk(name, 1, 1, 0, 17, "Synthetic excerpt"), (1.0, 0.0)
+            )
+            for name in names
+        ]
+        return InMemoryVectorStore(entries, "embed:v1"), pages
+
+    def generate(index, question):
+        return original_generate(
+            tuple(item.chunk.filename for item in index.entries), question
+        )
+
+    monkeypatch.setattr(archive_ask, "_index", index)
+    monkeypatch.setattr(archive_ask, "_generate", generate)
+    return lab
+
+
+def test_archive_cache_reuses_index_but_reads_and_generates_again(cached_ask_lab):
+    lab = cached_ask_lab
+    first = post_ask(lab)
+    lab.body["question"] = "Una nuova domanda"
+    lab.body["language"] = "en"
+    second = post_ask(lab)
+    assert first.status_code == second.status_code == 200
+    assert second.json()["language"] == "en"
+    assert lab.observed.reads == 2
+    assert lab.calls == ["index", "generate", "generate"]
+
+
+def test_archive_cache_still_refuses_corrupt_original(cached_ask_lab, monkeypatch):
+    lab = cached_ask_lab
+    assert post_ask(lab).status_code == 200
+    monkeypatch.setattr(lab.observed, "read", lambda *_: b"corrupted")
+    assert post_ask(lab).status_code == 503
+    assert lab.calls == ["index", "generate"]
+
+
+def test_archive_cache_still_requires_grants(cached_ask_lab):
+    lab = cached_ask_lab
+    assert post_ask(lab).status_code == 200
+    with lab.env.owner.begin() as conn:
+        conn.execute(
+            sa.delete(RolePermission).where(
+                RolePermission.role_id == lab.env.ids.reader,
+                RolePermission.permission_code == "archive.ask",
+            )
+        )
+    lab.context = choose(lab.env, lab.token)
+    assert post_ask(lab).status_code == 403
+    assert lab.observed.reads == 1
+    assert lab.calls == ["index", "generate"]
+
+
+def test_archive_cache_partitions_site_scope(cached_ask_lab):
+    lab = cached_ask_lab
+    assert post_ask(lab).status_code == 200
+    assert (
+        post_ask(lab, **{"X-Eporedia-Site": str(lab.env.ids.ivrea)}).status_code == 200
+    )
+    assert lab.calls == ["index", "generate", "index", "generate"]
+
+
+def test_archive_cache_rebuilds_after_model_change(cached_ask_lab):
+    lab = cached_ask_lab
+    assert post_ask(lab).status_code == 200
+    lab.identity = replace(lab.identity, digest="b" * 64)
+    assert post_ask(lab).status_code == 200
+    assert lab.calls == ["index", "generate", "index", "generate"]
+
+
+def test_archive_cache_does_not_reuse_without_identity(cached_ask_lab):
+    lab = cached_ask_lab
+    assert post_ask(lab).status_code == 200
+    lab.identity = None
+    assert post_ask(lab).status_code == 200
+    assert lab.calls == ["index", "generate", "index", "generate"]
+
+
+def test_archive_cache_withholds_reply_when_model_changes_during_hit(
+    cached_ask_lab, monkeypatch
+):
+    lab = cached_ask_lab
+    assert post_ask(lab).status_code == 200
+    generate = archive_ask._generate
+
+    def changed(*args):
+        result = generate(*args)
+        lab.identity = replace(lab.identity, digest="b" * 64)
+        return result
+
+    monkeypatch.setattr(archive_ask, "_generate", changed)
+    response = post_ask(lab)
+    assert response.status_code == 503 and set(response.json()) == {"error"}
+    assert lab.calls == ["index", "generate", "generate"]
+
+
+def test_archive_cache_withholds_reply_on_session_revocation_during_hit(
+    cached_ask_lab, monkeypatch
+):
+    lab = cached_ask_lab
+    assert post_ask(lab).status_code == 200
+    generate = archive_ask._generate
+
+    def revoke(*args):
+        result = generate(*args)
+        assert revoke_session(lab.env.runtime, lab.token)
+        return result
+
+    monkeypatch.setattr(archive_ask, "_generate", revoke)
+    response = post_ask(lab)
+    assert response.status_code == 401 and set(response.json()) == {"error"}
+    assert lab.calls == ["index", "generate", "generate"]
+
+
+def test_archive_cache_is_disabled_by_default(cached_ask_lab, monkeypatch):
+    lab = cached_ask_lab
+    monkeypatch.delenv("EPOREDIA_ARCHIVE_INDEX_CACHE")
+    assert post_ask(lab).status_code == 200
+    assert post_ask(lab).status_code == 200
+    assert lab.calls == ["index", "generate", "index", "generate"]
+
+
 def audit_rows(env):
     with Session(env.owner) as s:
         return s.scalars(

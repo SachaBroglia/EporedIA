@@ -1,7 +1,8 @@
 """Private company-aware HTTP boundary for the existing JSON business API."""
 
+import asyncio
 import os
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from uuid import UUID
 
 from fastapi import FastAPI, Request
@@ -19,6 +20,7 @@ from backend.app.archive.http import (
     archive_read_check,
     archive_upload,
 )
+from backend.app.archive.index_cache import ArchiveIndexCache
 from backend.app.archive.storage import ArchiveStore
 from backend.app.auth.admission import AuthAdmission, AuthOperation, RateLimited
 from backend.app.auth.http import (
@@ -80,14 +82,27 @@ def protect_business_api(
     if origin != "https://" + host + ("" if port == 443 else f":{port}"):
         raise ValueError("An exact HTTPS origin is required.")
     admission = AuthAdmission()
+    index_cache = ArchiveIndexCache()
+
+    async def prune_indexes():
+        while True:
+            await asyncio.sleep(15)
+            index_cache.prune()
 
     @asynccontextmanager
     async def lifespan(_app):
+        cleanup = None
         try:
             with Session(engine) as session:
                 verify_runtime(session)
+            cleanup = asyncio.create_task(prune_indexes())
             yield
         finally:
+            if cleanup is not None:
+                cleanup.cancel()
+                with suppress(asyncio.CancelledError):
+                    await cleanup
+            index_cache.clear()
             engine.dispose()
 
     app = FastAPI(
@@ -201,7 +216,17 @@ def protect_business_api(
             if os.getenv("EPOREDIA_ARCHIVE_AI_ENABLED") != "1":
                 return _error(404)
             async with archive_operation(token, context, "archive.ask"):
-                return await archive_ask(request, engine, archive_store, token, context)
+                enabled = os.getenv("EPOREDIA_ARCHIVE_INDEX_CACHE") == "1"
+                if not enabled:
+                    index_cache.clear()
+                return await archive_ask(
+                    request,
+                    engine,
+                    archive_store,
+                    token,
+                    context,
+                    cache=index_cache if enabled else None,
+                )
         if path == "/archive/download":
             async with archive_operation(token, context, "archive.download"):
                 return await archive_download(
