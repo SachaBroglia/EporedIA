@@ -38,3 +38,25 @@ and citations. Use the same model settings as the original run.
 
     review_dir="$(mktemp -d)"
     OLLAMA_TIMEOUT=300 python -m scripts.ai_benchmark --split holdout --case-timeout 600 --output "$review_dir/results.jsonl"
+
+## Regression results — 2027-01-01
+
+Application revision: cc00c79.
+Generation model: Qwen3 1.7B, Ollama 0.40.21.
+
+| Evaluation suite | Passed | Total |
+|---|---:|---:|
+| Calibration | 6 | 6 |
+| Evaluation | 18 | 18 |
+| Holdout regression | 24 | 24 |
+| Total | 48 | 48 |
+
+All automated screening checks passed, with zero execution errors.
+Manual review confirmed the semantic correctness of the answers.
+
+The holdout regression improved from 14/24 to 24/24.
+Median response time decreased from 10771.5 ms to 1960.5 ms.
+
+These results apply only to the synthetic evaluation corpus.
+They do not establish production accuracy or comprehensive security.
+Live evaluation cases are not included in the automated CI test count.
