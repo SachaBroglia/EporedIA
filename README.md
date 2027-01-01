@@ -656,7 +656,8 @@ python -m pytest -v
 | Archive index performance benchmark | 13 |
 | Archive index cache | 44 |
 | Archive cache benchmark | 28 |
-| Total | 1014 |
+| Private demo configuration | 18 |
+| Total | 1032 |
 
 Tests cover:
 

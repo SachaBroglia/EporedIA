@@ -287,7 +287,7 @@ def test_url(role):
 
 
 @contextmanager
-def database(subject):
+def database(subject, *, archive_permissions=False):
     """Reuse the local test cluster; isolate all rows in a fresh schema."""
     schema = "oidc_" + uuid4().hex
     runtime = test_url("runtime")
@@ -338,6 +338,16 @@ def database(subject):
                                 "documents.read",
                                 "documents.ask",
                                 "audit.read",
+                                *(
+                                    (
+                                        "archive.read",
+                                        "archive.upload",
+                                        "archive.download",
+                                        "archive.ask",
+                                    )
+                                    if archive_permissions
+                                    else ()
+                                ),
                             )
                         ],
                     )
@@ -375,12 +385,18 @@ def child_env():
 
 
 @contextmanager
-def backend(folder, runtime_url, secret, *, business=False):
+def backend(folder, runtime_url, secret, *, business=False, archive_env=None):
+    if archive_env is not None and not business:
+        raise LabError("La configurazione archivio richiede il servizio business.")
     port = 18002 if business else 18001
     target = (
-        "scripts.oidc_business_lab:create_lab_app"
-        if business
-        else "backend.app.auth_app:create_auth_app"
+        "backend.app.business_app:create_business_app"
+        if archive_env is not None
+        else (
+            "scripts.oidc_business_lab:create_lab_app"
+            if business
+            else "backend.app.auth_app:create_auth_app"
+        )
     )
     env = {
         **child_env(),
@@ -395,6 +411,8 @@ def backend(folder, runtime_url, secret, *, business=False):
         "EPOREDIA_OIDC_CLIENT_ID": CLIENT,
         "EPOREDIA_OIDC_CLIENT_SECRET": secret,
     }
+    if archive_env is not None:
+        env.update(archive_env)
     process = subprocess.Popen(
         [
             sys.executable,
