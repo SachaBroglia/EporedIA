@@ -653,7 +653,8 @@ python -m pytest -v
 | Deterministic delivery quantity comparison | 64 |
 | Bilingual holdout evaluation harness | 51 |
 | Document field evidence and delivery comparison regressions | 56 |
-| Total | 929 |
+| Archive index performance benchmark | 13 |
+| Total | 942 |
 
 Tests cover:
 
@@ -1053,6 +1054,7 @@ German and Portuguese.
 - [x] [Deterministic delivery quantity comparison with dual source citations](docs/rag-quantity-comparison.md)
 - [x] [Separate bilingual holdout corpus and evaluation harness](docs/ai-holdout.md)
 - [x] [Explicit field evidence and excess receipt comparisons](docs/rag-field-evidence.md)
+- [x] [Archive index performance baseline](docs/archive-index-performance.md)
 - [x] Daily backup scheduling, duplicate prevention and safe retention preview
 - [x] Disposable Keycloak integration environment
 - [x] Full-stack authentication validation with HTTPS, PostgreSQL and Chromium

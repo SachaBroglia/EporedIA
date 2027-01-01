@@ -66,12 +66,10 @@ def parse_question(raw: bytes | bytearray) -> ArchiveQuestion:
         raise UploadInputError(400) from None
 
 
-def _index(files):
+def _extract(files):
+    """Extract verified file bytes and preserve page evidence separately."""
     from backend.app.documents.router import load_uploaded_document
-    from backend.app.rag.document_indexer import (
-        build_document_index,
-        create_document_source,
-    )
+    from backend.app.rag.document_indexer import create_document_source
 
     sources = []
     pages = {}
@@ -84,6 +82,13 @@ def _index(files):
             page.page_number: " ".join(page.text.split()) for page in doc.pages
         }
         sources.append(create_document_source(doc, content))
+    return sources, pages
+
+
+def _index(files):
+    from backend.app.rag.document_indexer import build_document_index
+
+    sources, pages = _extract(files)
     return build_document_index(sources), pages
 
 
