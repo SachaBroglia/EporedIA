@@ -27,8 +27,8 @@ case "${1:-check}" in
         pg_ctl -D "$data" -w -m fast stop
     fi
     exit 0 ;;
-  check) ;;
-  *) echo 'Usage: bash scripts/dev_database.sh [check|stop]' >&2; exit 2 ;;
+  check|cache-live) ;;
+  *) echo 'Usage: bash scripts/dev_database.sh [check|cache-live|stop]' >&2; exit 2 ;;
 esac
 python -c 'import alembic, psycopg, pytest, sqlalchemy'
 if [[ ! -s "$data/PG_VERSION" ]]; then
@@ -118,4 +118,8 @@ try:
 finally:
     runtime.dispose()
 PY
-python -m pytest -q tests/postgres_checks.py
+if [[ "${1:-check}" == cache-live ]]; then
+    EPOREDIA_ARCHIVE_CACHE_LIVE=1 python -m pytest -q tests/archive_cache_live_checks.py
+else
+    python -m pytest -q tests/postgres_checks.py
+fi

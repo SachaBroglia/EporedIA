@@ -4877,6 +4877,195 @@ def test_archive_cache_is_disabled_by_default(cached_ask_lab, monkeypatch):
     assert lab.calls == ["index", "generate", "index", "generate"]
 
 
+@pytest.mark.parametrize("subject", ["Marta", "Luca"])
+def test_archive_cache_partitions_authenticated_sessions(cached_ask_lab, subject):
+    lab = cached_ask_lab
+    if subject == "Luca":
+        business_grant(
+            lab.env,
+            "archive.read",
+            "archive.download",
+            "archive.ask",
+            "documents.ask",
+            role=lab.env.ids.unrelated,
+        )
+        lab.context = choose(lab.env, lab.token)
+    assert post_ask(lab).status_code == 200
+    other = issue_session(
+        lab.env.runtime, VerifiedIdentity("https://demo.invalid", subject, None)
+    )
+    assert other is not None
+    other_context = choose(lab.env, other.token)
+    assert other_context != lab.context
+    reply = post_ask(
+        lab,
+        **{
+            "Cookie": f"{SESSION_COOKIE}={other.token}",
+            "X-Eporedia-Context": str(other_context),
+        },
+    )
+    assert reply.status_code == 200
+    assert post_ask(lab).status_code == 200
+    assert lab.observed.reads == 3
+    assert lab.calls == ["index", "generate", "index", "generate", "generate"]
+
+
+def test_archive_cache_requires_new_index_after_company_round_trip(cached_ask_lab):
+    lab = cached_ask_lab
+    business_grant(
+        lab.env,
+        "archive.read",
+        "archive.download",
+        "archive.ask",
+        "documents.ask",
+        role=lab.env.ids.reviewer,
+    )
+    assert post_ask(lab).status_code == 200
+    old_context = lab.context
+    lab.context = choose(lab.env, lab.token, lab.env.ids.b)
+    stale = post_ask(lab, **{"X-Eporedia-Context": str(old_context)})
+    foreign = post_ask(lab)
+    assert stale.status_code == foreign.status_code == 403
+    assert set(stale.json()) == set(foreign.json()) == {"error"}
+    assert lab.observed.reads == 1
+    assert lab.calls == ["index", "generate"]
+    lab.context = choose(lab.env, lab.token, lab.env.ids.a)
+    assert lab.context != old_context
+    assert post_ask(lab).status_code == 200
+    assert lab.observed.reads == 2
+    assert lab.calls == ["index", "generate", "index", "generate"]
+
+
+@pytest.mark.parametrize(
+    "permission", ["archive.read", "archive.download", "archive.ask", "documents.ask"]
+)
+def test_archive_cache_regrant_does_not_restore_old_entry(cached_ask_lab, permission):
+    lab = cached_ask_lab
+    assert post_ask(lab).status_code == 200
+    with lab.env.owner.begin() as conn:
+        conn.execute(
+            sa.delete(RolePermission).where(
+                RolePermission.role_id == lab.env.ids.reader,
+                RolePermission.permission_code == permission,
+            )
+        )
+    lab.context = choose(lab.env, lab.token)
+    denied = post_ask(lab)
+    assert denied.status_code == 403 and set(denied.json()) == {"error"}
+    assert lab.observed.reads == 1 and lab.calls == ["index", "generate"]
+    business_grant(lab.env, permission)
+    lab.context = choose(lab.env, lab.token)
+    assert post_ask(lab).status_code == 200
+    assert lab.observed.reads == 2
+    assert lab.calls == ["index", "generate", "index", "generate"]
+
+
+def test_archive_cache_disabling_discards_existing_entries(cached_ask_lab, monkeypatch):
+    lab = cached_ask_lab
+    assert post_ask(lab).status_code == 200
+    monkeypatch.delenv("EPOREDIA_ARCHIVE_INDEX_CACHE")
+    assert post_ask(lab).status_code == 200
+    monkeypatch.setenv("EPOREDIA_ARCHIVE_INDEX_CACHE", "1")
+    assert post_ask(lab).status_code == 200
+    assert post_ask(lab).status_code == 200
+    assert lab.observed.reads == 4
+    assert lab.calls == ["index", "generate"] * 3 + ["generate"]
+
+
+def test_archive_cache_is_not_shared_between_application_instances(cached_ask_lab):
+    lab = cached_ask_lab
+    assert post_ask(lab).status_code == 200
+    origin = "https://app.demo.invalid"
+    with TestClient(
+        protect_business_api(
+            FastAPI(), lab.env.runtime, origin, archive_store=lab.observed
+        ),
+        base_url=origin,
+    ) as client:
+        reply = client.post(
+            "/archive/ask",
+            headers={
+                "Origin": origin,
+                "Cookie": f"{SESSION_COOKIE}={lab.token}",
+                "X-Eporedia-Context": str(lab.context),
+            },
+            json=lab.body,
+        )
+        assert reply.status_code == 200
+    assert post_ask(lab).status_code == 200
+    assert lab.calls == ["index", "generate", "index", "generate", "generate"]
+
+
+def test_archive_cache_failed_generation_is_not_cached(cached_ask_lab, monkeypatch):
+    lab = cached_ask_lab
+    original = archive_ask._generate
+
+    def fail(*args):
+        original(*args)
+        raise RuntimeError("Synthetic generation failure.")
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(archive_ask, "_generate", fail)
+        reply = post_ask(lab)
+        assert reply.status_code == 503 and set(reply.json()) == {"error"}
+    assert post_ask(lab).status_code == 200
+    assert post_ask(lab).status_code == 200
+    assert lab.calls == ["index", "generate", "index", "generate", "generate"]
+
+
+def test_archive_cache_http_logout_blocks_warm_entry(
+    cached_ask_lab, monkeypatch, auth_http_config
+):
+    lab = cached_ask_lab
+    assert post_ask(lab).status_code == 200
+    configure_auth_http(monkeypatch, lab.env, auth_http_config)
+    origin = "https://app.demo.invalid"
+    with TestClient(create_auth_app(), base_url=origin) as client:
+        response = client.post(
+            "/auth/logout",
+            headers={"Origin": origin, "Cookie": f"{SESSION_COOKIE}={lab.token}"},
+        )
+        assert response.status_code == 204
+    denied = post_ask(lab)
+    assert denied.status_code == 401 and set(denied.json()) == {"error"}
+    assert lab.observed.reads == 1 and lab.calls == ["index", "generate"]
+    token = login_as_marta(lab.env)
+    context = choose(lab.env, token)
+    response = post_ask(
+        lab,
+        **{
+            "Cookie": f"{SESSION_COOKIE}={token}",
+            "X-Eporedia-Context": str(context),
+        },
+    )
+    assert response.status_code == 200
+    assert lab.calls == ["index", "generate", "index", "generate"]
+
+
+@pytest.mark.parametrize("stage", ["read", "generate"])
+def test_archive_cache_withholds_warm_reply_on_company_switch(
+    cached_ask_lab, monkeypatch, stage
+):
+    lab = cached_ask_lab
+    assert post_ask(lab).status_code == 200
+    target = lab.observed if stage == "read" else archive_ask
+    name = "read" if stage == "read" else "_generate"
+    original = getattr(target, name)
+
+    def switch(*args):
+        result = original(*args)
+        choose(lab.env, lab.token, lab.env.ids.b)
+        return result
+
+    monkeypatch.setattr(target, name, switch)
+    reply = post_ask(lab)
+    assert reply.status_code == 403 and set(reply.json()) == {"error"}
+    assert lab.observed.reads == 2
+    assert lab.calls == ["index", "generate"] + (
+        ["generate"] if stage == "generate" else []
+    )
+
+
 def audit_rows(env):
     with Session(env.owner) as s:
         return s.scalars(

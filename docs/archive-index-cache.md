@@ -61,3 +61,45 @@ repeat hits, fresh generation, corrupt originals, revoked permissions and
 sessions, changed site scope and embedding model, unavailable identity and
 the default disabled path. The earlier indexing benchmark is a baseline;
 measure the actual warm cache path separately before asserting a latency gain.
+
+## Authenticated regression and live model checks (6.45D)
+
+The regular PostgreSQL suite uses real committed, disposable tenant schemas,
+separate restricted runtime credentials, encrypted temporary originals and
+HTTP requests carrying actual server-side sessions. The cache security tests
+use deterministic index and answer substitutes to make failures reproducible
+without a model in CI.
+
+The additional opt-in lab uses the same restricted database/session and
+storage paths with real synthetic PDF extraction, index creation, embeddings,
+retrieval and answer generation. It checks both an invoice with different
+Italian and English questions and a two-document DDT comparison, including
+expected values, version-bound evidence, fresh generation, repeat cache hits,
+verified reads and audit records. After a successful hit it tests obsolete
+contexts, cross-company access and revoked sessions. These checks do not
+launch a browser or Keycloak; the sessions originate from verified synthetic
+identities in the test fixture.
+
+With the configured local Ollama service already running and its models
+installed, execute:
+
+```bash
+OLLAMA_EMBEDDING_TIMEOUT=300 OLLAMA_TIMEOUT=300 \
+  bash scripts/dev_database.sh cache-live
+```
+
+Only the dedicated test database, synthetic corpus and temporary encrypted
+storage are used for the live checks. The usual development database
+initialization and migration verification from the existing script still run.
+The live tests are not collected in normal CI and do not activate caching for
+any deployed service. A missing model, unexpected answer or missed cache hit
+fails the lab rather than silently switching to mocked answers.
+
+### Live validation — 2027-01-01
+
+Both authenticated live checks passed in 80.34 seconds:
+invoice analysis and delivery comparison.
+
+On the memory-constrained development machine, Ollama
+required OLLAMA_MAX_LOADED_MODELS=1 and OLLAMA_NUM_PARALLEL=1.
+No application security controls were weakened.
